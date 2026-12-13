@@ -1,0 +1,418 @@
+import { CONFIG, bounds, STEP } from './config.js';
+import { Ornament } from './ornament.js';
+import { updateLights } from './lights.js';
+
+// ─────────────────────────────────────────────────────────────
+//  Albero = spina dorsale di particelle (Verlet) + immagine unica
+//  mappata lungo la spina con una rimappatura UV continua.
+//
+//  Ogni particella ha una coordinata "v" (0 = punta, 1 = fondo tronco).
+//  - mentre disegni, v viene ricalcolata a ogni nuovo punto
+//  - al rilascio v viene congelata (la texture resta "attaccata" alla gomma)
+// ─────────────────────────────────────────────────────────────
+
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// Peso dello stretch lungo la chioma: ~0 vicino alla punta e alla base, 1 al centro.
+function stretchWeight(x) {
+  const p = CONFIG.stretchProfile;
+  return smoothstep(p.tipEnd, p.rampIn, x) * (1 - smoothstep(p.rampOut, p.baseStart, x));
+}
+
+const LUT_N = 96;
+let weightIntegral = null;
+
+// LUT cumulativa: lut[j] = frazione di lunghezza sullo schermo occupata
+// dalla porzione di immagine [0, j/N]. Continua e senza scalini → nessuna cucitura.
+function buildLUT(ratio) {
+  if (weightIntegral === null) {
+    let s = 0;
+    for (let j = 0; j < 1000; j++) s += stretchWeight((j + 0.5) / 1000);
+    weightIntegral = s / 1000;
+  }
+  let a = (ratio - 1) / weightIntegral;
+  a = Math.max(a, CONFIG.minCompression - 1);
+  const lut = new Float32Array(LUT_N + 1);
+  for (let j = 1; j <= LUT_N; j++) lut[j] = lut[j - 1] + 1 + a * stretchWeight((j - 0.5) / LUT_N);
+  const tot = lut[LUT_N];
+  for (let j = 1; j <= LUT_N; j++) lut[j] /= tot;
+  return lut;
+}
+
+function turnAngle(a, b, c) {
+  const ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+  return Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+}
+
+function rotateAround(p, cx, cy, ang) {
+  const s = Math.sin(ang), c = Math.cos(ang);
+  const dx = p.x - cx, dy = p.y - cy;
+  p.x = cx + dx * c - dy * s;
+  p.y = cy + dx * s + dy * c;
+}
+
+// rigidità a flessione: riporta l'angolo del giunto b verso quello di riposo.
+// La correzione conserva il baricentro dei tre punti (niente energia "inventata").
+function bendAngle(a, b, c, rest, k) {
+  let diff = turnAngle(a, b, c) - rest;
+  if (diff > Math.PI) diff -= 2 * Math.PI;
+  else if (diff < -Math.PI) diff += 2 * Math.PI;
+  let d = diff * k;
+  if (d > 0.08) d = 0.08; else if (d < -0.08) d = -0.08;
+  const ax = a.x, ay = a.y, cx = c.x, cy = c.y;
+  rotateAround(a, b.x, b.y, d * 0.5);
+  rotateAround(c, b.x, b.y, -d * 0.5);
+  let dax = a.x - ax, day = a.y - ay, dcx = c.x - cx, dcy = c.y - cy;
+  if (a.pinned) { a.x = ax; a.y = ay; dax = day = 0; }
+  if (c.pinned) { c.x = cx; c.y = cy; dcx = dcy = 0; }
+  if (!b.pinned) { b.x -= dax + dcx; b.y -= day + dcy; }
+}
+
+function satisfy(a, b, rest, k) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const d = Math.hypot(dx, dy) || 1e-6;
+  const wa = a.pinned ? 0 : 1, wb = b.pinned ? 0 : 1;
+  const sum = wa + wb;
+  if (!sum) return;
+  const diff = ((d - rest) / d) * k;
+  const ox = dx * diff, oy = dy * diff;
+  a.x += (ox * wa) / sum; a.y += (oy * wa) / sum;
+  b.x -= (ox * wb) / sum; b.y -= (oy * wb) / sum;
+}
+
+const tmp = { x: 0, y: 0 };
+
+export class Tree {
+  constructor(variant, x, y) {
+    this.variant = variant;
+    this.pts = [this._particle(x, y)];
+    this.nx = new Float32Array(16);
+    this.ny = new Float32Array(16);
+    this.drawing = true;
+    this.halfW = CONFIG.minWidth / 2;
+    this.length = 0;
+    this.segments = [];
+    this.bends = [];
+    this.longBends = [];
+    this.ornaments = [];
+    this.lights = [];
+    this.lightsFlip = Math.random() < 0.5;
+    this.alpha = 1;
+    this.dying = false;
+    this.dead = false;
+    this.trunkT = 1;
+  }
+
+  _particle(x, y) {
+    return { x, y, px: x, py: y, v: 0, pinned: true };
+  }
+
+  // ── Disegno ────────────────────────────────────────────────
+  // ricampiona la traccia a distanza fissa
+  extendTo(x, y) {
+    if (!this.drawing) return;
+    const S = CONFIG.spacing;
+    let last = this.pts[this.pts.length - 1];
+    let dx = x - last.x, dy = y - last.y, d = Math.hypot(dx, dy);
+    let added = false;
+    while (d >= S && this.pts.length < CONFIG.maxPoints) {
+      const nx = last.x + (dx / d) * S, ny = last.y + (dy / d) * S;
+      last = this._particle(nx, ny);
+      this.pts.push(last);
+      dx = x - nx; dy = y - ny; d = Math.hypot(dx, dy);
+      added = true;
+    }
+    if (added) this.layout();
+  }
+
+  // calcola larghezza e coordinate v (rimappatura continua) della chioma
+  layout() {
+    const P = this.pts, n = P.length, V = this.variant, C = CONFIG;
+    if (n < 2) return;
+    const s = new Float32Array(n);
+    for (let i = 1; i < n; i++) s[i] = s[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y);
+    const L = s[n - 1];
+    this.length = L;
+
+    const ts = V.trunkStart;
+    // larghezza che manterrebbe le proporzioni originali (tronco compreso), entro min/max
+    const W = clamp(L * V.aspect, C.minWidth, C.maxWidth);
+    this.halfW = W / 2;
+    const k = W / V.width;                 // px schermo per pixel immagine
+    // il tronco occupa l'ultimo tratto della linea, alle sue proporzioni naturali
+    const Lt = Math.min((1 - ts) * V.height * k, L * 0.25);
+    const Lc = L - Lt;                     // tratto della chioma
+    const Lnat = ts * V.height * k;        // lunghezza "naturale" della chioma
+    const lut = buildLUT(Lc / Lnat);
+
+    // inversione della LUT: per ogni punto, quale v dell'immagine gli tocca
+    let j = 0;
+    for (let i = 0; i < n; i++) {
+      if (s[i] > Lc) { P[i].v = ts + ((s[i] - Lc) / (Lt || 1)) * (1 - ts); continue; }
+      const f = s[i] / (Lc || 1);
+      while (j < LUT_N - 1 && lut[j + 1] < f) j++;
+      const t = clamp((f - lut[j]) / (lut[j + 1] - lut[j] || 1), 0, 1);
+      P[i].v = ((j + t) / LUT_N) * ts;
+    }
+    P[n - 1].v = 1;
+    this.computeFrame(); // il disegno può avvenire prima del prossimo passo fisico
+  }
+
+  // ── Rilascio: tronco + fisica ──────────────────────────────
+  release(tvx, tvy) {
+    if (!this.drawing) return;
+    const C = CONFIG, S = C.spacing, V = this.variant;
+
+    // un semplice click crea comunque un alberello
+    while (this.pts.length < 6) {
+      const l = this.pts[this.pts.length - 1];
+      this.pts.push(this._particle(l.x, l.y + S));
+    }
+    this.layout();
+    this.drawing = false;
+
+    const P = this.pts;
+    const n = P.length;
+    // il tronco è già nella linea: nessun punto da aggiungere
+
+    // vincoli
+    for (let i = 0; i < n - 1; i++) {
+      const rest = Math.hypot(P[i + 1].x - P[i].x, P[i + 1].y - P[i].y);
+      this.segments.push({ a: P[i], b: P[i + 1], rest, target: rest, trunk: false });
+    }
+    // vincoli lunghi: impediscono che la chioma si accartocci a terra
+    for (let i = 0; i + 4 <= n - 1; i += 2) {
+      const rest = Math.hypot(P[i + 4].x - P[i].x, P[i + 4].y - P[i].y);
+      this.longBends.push({ a: P[i], b: P[i + 4], rest });
+    }
+    for (let i = 0; i < n - 2; i++) {
+      const rest = Math.hypot(P[i + 2].x - P[i].x, P[i + 2].y - P[i].y);
+      this.bends.push({ a: P[i], b: P[i + 2], rest, base: rest, grow: 0 });
+    }
+
+    // angoli di riposo di ogni giunto: la "memoria" della forma disegnata
+    this.restTurn = new Float32Array(n);
+    for (let i = 1; i < n - 1; i++) this.restTurn[i] = turnAngle(P[i - 1], P[i], P[i + 1]);
+
+    // forma di riposo per lo shape matching
+    this.rest = new Float32Array(n * 2);
+    for (let i = 0; i < n; i++) { this.rest[i * 2] = P[i].x; this.rest[i * 2 + 1] = P[i].y; }
+    this.clusters = [];
+    const cs = Math.max(4, C.shapeCluster), stride = Math.max(2, Math.floor(cs / 2));
+    for (let s0 = 0; s0 < n - 1; s0 += stride) {
+      const s1 = Math.min(n, s0 + cs);
+      if (s1 - s0 >= 3) this.clusters.push([s0, s1, C.shapeStiffness]);
+      if (s1 === n) break;
+    }
+    this.clusters.push([0, n, C.shapeGlobal]);
+    this.shapeCount = new Float32Array(n);
+    for (const [s0, s1] of this.clusters) for (let i = s0; i < s1; i++) this.shapeCount[i]++;
+
+    // lancio: la velocità del mouse pesa di più verso la fine della linea
+    const N = P.length;
+    for (let i = 0; i < N; i++) {
+      const p = P[i];
+      p.pinned = false;
+      const w = Math.pow(i / (N - 1), 1.5) * C.throwFactor;
+      p.px = p.x - tvx * w * STEP;
+      p.py = p.y - tvy * w * STEP;
+    }
+    if (C.hangFromTip) { P[0].pinned = true; P[0].px = P[0].x; P[0].py = P[0].y; }
+    this.trunkT = 1;
+  }
+
+  // ── Passo di simulazione ───────────────────────────────────
+  step() {
+    if (this.dying) {
+      this.alpha -= STEP / CONFIG.fadeTime;
+      if (this.alpha <= 0) this.dead = true;
+    }
+    if (!this.drawing) this._simulate();
+    this.computeFrame();
+
+    if (this.drawing) {
+      const target = Math.min(CONFIG.ornamentMax, Math.floor(this.length / CONFIG.ornamentEvery));
+      let guard = 3;
+      while (this.ornaments.length < target && guard-- > 0) if (!this._spawnOrnament()) break;
+    }
+    for (const o of this.ornaments) o.step(this);
+    if (this.drawing) updateLights(this);
+    for (const l of this.lights) l.step(this);
+
+    if (!CONFIG.floor && !this.drawing) {
+      if (this.pts.every((p) => p.y > bounds.h + 600)) this.dead = true;
+    }
+  }
+
+  // ingombro della chioma verso il pavimento e verso le pareti:
+  // è la proiezione della larghezza visibile sulla verticale/orizzontale
+  // (un albero sdraiato appoggia sui rami, uno in piedi sul tronco).
+  _margins(i) {
+    const w = this.variant.profAt(this.pts[i].v) * 2 * this.halfW * CONFIG.collisionPadding;
+    return [Math.max(3, w * Math.abs(this.ny[i] || 0)), Math.max(3, w * Math.abs(this.nx[i] || 0))];
+  }
+
+  _simulate() {
+    const C = CONFIG, P = this.pts, V = this.variant;
+    const g = C.gravity * STEP * STEP;
+
+    if (this.trunkT < 1) {
+      this.trunkT = Math.min(1, this.trunkT + STEP / C.trunkGrowTime);
+      const e = Math.max(0.01, 1 - Math.pow(1 - this.trunkT, 3));
+      for (const s of this.segments) if (s.trunk) s.rest = s.target * e;
+      for (const b of this.bends) if (b.grow) b.rest = b.base + b.grow * e;
+    }
+
+    for (let i = 0; i < P.length; i++) {
+      const p = P[i];
+      if (p.pinned) continue;
+      const damp = C.damping * (1 - C.dragByWidth * V.profAt(p.v) * 2);
+      const vx = (p.x - p.px) * damp, vy = (p.y - p.py) * damp;
+      p.px = p.x; p.py = p.y;
+      p.x += vx; p.y += vy + g;
+      const [m, mw] = this._margins(i);
+      if (C.floor && p.y > bounds.h - m) {
+        p.y = bounds.h - m;
+        p.py = p.y + vy * C.floorBounce;
+        p.px = p.x - vx * C.floorFriction;
+      }
+      if (C.walls) {
+        if (p.x < mw) { p.x = mw; p.px = p.x + vx * C.floorBounce; }
+        else if (p.x > bounds.w - mw) { p.x = bounds.w - mw; p.px = p.x + vx * C.floorBounce; }
+      }
+    }
+
+    for (let it = 0; it < C.iterations; it++) {
+      if (it < C.shapeIterations) this._shapeMatch();
+      // gomma: si allunga in modo elastico ma non si lascia comprimere
+      for (const s of this.segments) {
+        const d = Math.hypot(s.b.x - s.a.x, s.b.y - s.a.y);
+        satisfy(s.a, s.b, s.rest, d < s.rest ? 1 : C.stiffness);
+      }
+      for (let i = 1; i < P.length - 1; i++) bendAngle(P[i - 1], P[i], P[i + 1], this.restTurn[i], C.angleStiffness);
+      for (const b of this.bends) satisfy(b.a, b.b, b.rest, C.bendStiffness);
+      for (const b of this.longBends) satisfy(b.a, b.b, b.rest, C.longBendStiffness);
+      for (let i = 0; i < P.length; i++) {
+        const p = P[i];
+        if (p.pinned) continue;
+        const [m, mw] = this._margins(i);
+        if (C.floor && p.y > bounds.h - m) p.y = bounds.h - m;
+        if (C.walls) p.x = clamp(p.x, mw, bounds.w - mw);
+      }
+    }
+  }
+
+  // Shape matching: ogni gruppo di punti viene attirato verso la propria forma
+  // di riposo, ruotata e traslata nel modo che meglio si adatta alla posizione attuale.
+  _shapeMatch() {
+    const P = this.pts, R = this.rest;
+    const gx = this._gx || (this._gx = new Float32Array(P.length));
+    const gy = this._gy || (this._gy = new Float32Array(P.length));
+    gx.fill(0); gy.fill(0);
+    for (const [s0, s1, k] of this.clusters) {
+      if (k <= 0) continue;
+      const m = s1 - s0;
+      let cx = 0, cy = 0, rx = 0, ry = 0;
+      for (let i = s0; i < s1; i++) { cx += P[i].x; cy += P[i].y; rx += R[i * 2]; ry += R[i * 2 + 1]; }
+      cx /= m; cy /= m; rx /= m; ry /= m;
+      let a00 = 0, a01 = 0, a10 = 0, a11 = 0;
+      for (let i = s0; i < s1; i++) {
+        const px = P[i].x - cx, py = P[i].y - cy, qx = R[i * 2] - rx, qy = R[i * 2 + 1] - ry;
+        a00 += px * qx; a01 += px * qy; a10 += py * qx; a11 += py * qy;
+      }
+      const th = Math.atan2(a10 - a01, a00 + a11);
+      const cs = Math.cos(th), sn = Math.sin(th);
+      for (let i = s0; i < s1; i++) {
+        const qx = R[i * 2] - rx, qy = R[i * 2 + 1] - ry;
+        gx[i] += (cx + cs * qx - sn * qy - P[i].x) * k;
+        gy[i] += (cy + sn * qx + cs * qy - P[i].y) * k;
+      }
+    }
+    for (let i = 0; i < P.length; i++) {
+      const p = P[i];
+      if (p.pinned || !this.shapeCount[i]) continue;
+      p.x += gx[i] / this.shapeCount[i];
+      p.y += gy[i] / this.shapeCount[i];
+    }
+  }
+
+  // normali smussate lungo la spina + posizioni smussate per il disegno
+  // (filtra le micro-oscillazioni a zig-zag della catena fisica)
+  computeFrame() {
+    const P = this.pts, n = P.length;
+    if (this.nx.length < n) {
+      this.nx = new Float32Array(n * 2); this.ny = new Float32Array(n * 2);
+      this.sx = new Float32Array(n * 2); this.sy = new Float32Array(n * 2);
+    }
+    if (!this.sx) { this.sx = new Float32Array(this.nx.length); this.sy = new Float32Array(this.nx.length); }
+    const m = this.drawing ? 0 : 2;
+    for (let i = 0; i < n; i++) {
+      let x = 0, y = 0, wsum = 0;
+      for (let j = -m; j <= m; j++) {
+        const q = P[Math.min(n - 1, Math.max(0, i + j))];
+        const w = m + 1 - Math.abs(j);
+        x += q.x * w; y += q.y * w; wsum += w;
+      }
+      // gli estremi restano dove sono
+      const keep = Math.min(i, n - 1 - i) < m ? 1 : 0;
+      this.sx[i] = keep ? P[i].x : x / wsum;
+      this.sy[i] = keep ? P[i].y : y / wsum;
+    }
+    if (n < 2) return;
+    const k = clamp(Math.round((this.halfW * CONFIG.normalSmoothing) / CONFIG.spacing), 1, 10);
+    for (let i = 0; i < n; i++) {
+      const ia = Math.max(0, i - k), ib = Math.min(n - 1, i + k);
+      let tx = this.sx[ib] - this.sx[ia], ty = this.sy[ib] - this.sy[ia];
+      const d = Math.hypot(tx, ty) || 1;
+      tx /= d; ty /= d;
+      this.nx[i] = -ty; this.ny[i] = tx;
+    }
+  }
+
+  // posizione sullo schermo di un punto (u, v) della texture
+  sample(u, v, out) {
+    const P = this.pts, n = P.length;
+    if (n < 2 || !this.sx) { out.x = P[0].x; out.y = P[0].y; return out; }
+    let lo = 0, hi = n - 1, t;
+    if (v <= P[0].v) { hi = 1; t = 0; }
+    else if (v >= P[n - 1].v) { lo = n - 2; hi = n - 1; t = 1; }
+    else {
+      while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (P[mid].v <= v) lo = mid; else hi = mid; }
+      t = (v - P[lo].v) / (P[hi].v - P[lo].v || 1);
+    }
+    const x = this.sx[lo] + (this.sx[hi] - this.sx[lo]) * t, y = this.sy[lo] + (this.sy[hi] - this.sy[lo]) * t;
+    const nx = this.nx[lo] + (this.nx[hi] - this.nx[lo]) * t;
+    const ny = this.ny[lo] + (this.ny[hi] - this.ny[lo]) * t;
+    const off = (u - 0.5) * 2 * this.halfW;
+    out.x = x + nx * off;
+    out.y = y + ny * off;
+    return out;
+  }
+
+  _spawnOrnament() {
+    const V = this.variant, C = CONFIG;
+    const [v0, v1] = C.ornamentVRange;
+    const sizeScale = clamp((this.halfW * 2) / 180, 0.75, 1.3);
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const v = (v0 + Math.random() * (v1 - v0)) * V.trunkStart;
+      const u = Math.random();
+      if (V.alphaAt(u, v) < 200) continue;
+      // leggermente verso l'interno deve esserci ancora chioma (evita i punti volanti)
+      if (V.alphaAt(0.5 + (u - 0.5) * 0.85, v) < 200) continue;
+      const r = (C.ornamentRadius[0] + Math.random() * (C.ornamentRadius[1] - C.ornamentRadius[0])) * sizeScale;
+      const p = this.sample(u, v, { x: 0, y: 0 });
+      let ok = true;
+      for (const o of this.ornaments) {
+        this.sample(o.u, o.v, tmp);
+        if (Math.hypot(tmp.x - p.x, tmp.y - p.y) < (r + o.r) * CONFIG.ornamentGap) { ok = false; break; }
+      }
+      if (!ok) continue;
+      const len = C.stringLength[0] + Math.random() * (C.stringLength[1] - C.stringLength[0]);
+      const color = Math.floor(Math.random() * C.ornamentColors.length);
+      this.ornaments.push(new Ornament(u, v, r, len, color, p.x, p.y));
+      return true;
+    }
+    return false;
+  }
+}
