@@ -82,6 +82,41 @@ function satisfy(a, b, rest, k) {
 
 const tmp = { x: 0, y: 0 };
 
+// Lucine: fili che attraversano la chioma in diagonale (in coordinate texture,
+// quindi si curvano e si stirano con l'albero) con lampadine a intervalli.
+function makeLights(V) {
+  const L = CONFIG.lights;
+  const se = V.starEnd || 0, ts = V.trunkStart;
+  const strands = [];
+  const n = L.strands;
+  const tilt = (Math.random() < 0.5 ? -1 : 1) * L.tilt;
+  for (let k = 0; k < n; k++) {
+    const vc = se + (ts - se) * (0.12 + (0.8 * (k + 0.5)) / n) + (Math.random() - 0.5) * 0.02;
+    const sag = L.sag * (0.7 + Math.random() * 0.6);
+    const vAt = (u) => vc + tilt * (u - 0.5) + sag * Math.sin(Math.PI * u);
+    // campioni del filo, solo dove c'è chioma
+    const pts = [];
+    for (let i = 0; i <= 40; i++) {
+      const u = i / 40, v = vAt(u);
+      pts.push({ u, v, on: v > se && v < ts && V.alphaAt(u, v) > 160 });
+    }
+    const bulbs = [];
+    for (let u = Math.random() * L.spacing; u < 1; u += L.spacing * (0.8 + Math.random() * 0.4)) {
+      const v = vAt(u);
+      if (v > se && v < ts && V.alphaAt(u, v) > 200) {
+        bulbs.push({
+          u, v,
+          color: L.colors[Math.floor(Math.random() * L.colors.length)],
+          phase: Math.random() * Math.PI * 2,
+          speed: L.twinkleSpeed * (0.6 + Math.random() * 0.8),
+        });
+      }
+    }
+    strands.push({ pts, bulbs });
+  }
+  return strands;
+}
+
 export class Tree {
   constructor(variant, x, y) {
     this.variant = variant;
@@ -103,6 +138,7 @@ export class Tree {
     this.ornScale = 1;
     this.starArc = 0;
     this.starSprite = 0;
+    this.lights = CONFIG.lights.enabled ? makeLights(variant) : [];
   }
 
   _particle(x, y) {
@@ -177,6 +213,7 @@ export class Tree {
       const si = s[i] - s0;
       let v;
       if (si < 0) v = -1 + si * 1e-4;                       // già riavvolto: nascosto
+      else if (si > R) v = 1 + (si - R) * 1e-4;             // oltre il tronco: nascosto
       else if (si < starArc) v = se * (si / starArc);
       else if (si <= starArc + folLen || !withTrunk) {
         const f = folLen > 0 ? clamp((si - starArc) / folLen, 0, 1) : 1;
@@ -288,9 +325,10 @@ export class Tree {
     this.life = 0;
     this.W0 = this.halfW * 2;
     this.star0 = this.starSprite;
+    this.starSize0 = this.W0 * CONFIG.starSize;
   }
 
-  // ── Riavvolgimento: dalla punta verso il tronco, lungo il tracciato ──
+  // ── Riavvolgimento: dal tronco verso la punta, lungo il tracciato ──
   _startRetract() {
     const C = CONFIG, V = this.variant;
     const s = this._arc();
@@ -310,15 +348,22 @@ export class Tree {
     this.retractT += STEP;
     const x = Math.min(1, this.retractT / this.retractDur);
     const f = x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; // ease in-out
-    const cut = f * L, R = L - cut;
+    const R = (1 - f) * L;
     const W = this.W0 * Math.min(1, R / Math.max(1, this.Rfit));
     this.halfW = Math.max(0.25, W / 2);
     this.ornScale = this.W0 > 0 ? W / this.W0 : 1;
-    this._mapSpine(s, cut, L, W, true, this.star0);
+    // l'albero si richiude dal tronco verso la punta (dove ha iniziato il disegno)
+    this._mapSpine(s, 0, R, W, true, this.star0);
     if (x >= 1) {
       this.popT += STEP;
       if (this.popT >= C.starPopTime) this.dead = true;
     }
+  }
+
+  // stella disegnata dal codice (quando l'immagine non ne ha una): lato del quadrato in px
+  get drawnStarSize() {
+    const base = this.drawing ? this.halfW * 2 * CONFIG.starSize : this.starSize0;
+    return base * this.starScale;
   }
 
   // scala della stella: "pop" finale

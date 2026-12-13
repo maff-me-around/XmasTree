@@ -20,7 +20,7 @@ Non ci sono dipendenze né build: è WebGL2 puro.
 | Tasto | Azione |
 |---|---|
 | C | pulisce la scena |
-| G | gli alberi restano appesi alla punta (effetto ghirlanda) |
+| G | alterna alberi appesi alla punta (default) e caduta libera |
 | F | attiva o disattiva il pavimento |
 | D | debug: spina dorsale e larghezza della mesh |
 
@@ -44,10 +44,13 @@ Puoi anche modificare i parametri al volo dalla console del browser, ad esempio 
 - Nelle curve strette, sul lato interno, la larghezza viene limitata al raggio di curvatura (`foldSafety`). Così l'immagine si comprime invece di ripiegarsi su se stessa.
 - Mentre disegni si vede solo la chioma, cioè l'immagine fino a `trunkStart`. Al rilascio la stessa immagine prosegue con il tronco.
 
-## Stella e riavvolgimento
+## Stella, lucine e riavvolgimento
 
-- **Stella:** la stella in cima all'immagine viene disegnata rigida, mai stirata né curvata, e appoggiata all'inizio della linea. Dove finisce la stella viene rilevato in automatico; il valore trovato compare nella console del browser come `[alberi] … starEnd 0.152 (auto)`. Se il rilevamento sbaglia, si forza per ogni immagine con `starEnd`: per esempio `starEnd: 0.15`, oppure `0` per disattivare la stella rigida.
-- **Riavvolgimento:** dopo `lifeTime` secondi (10 di default) l'albero si riavvolge dalla punta verso il tronco seguendo il tracciato, e sparisce con il "pop" della stella. La velocità si regola con `retractSpeed`.
+- **Stella in plastilina:** se l'immagine non ha una stella (`starEnd: 0`), il codice ne disegna una rigida sulla punta. Si regola con `starSize`, `starOverlap` e `starColors`.
+- **Lucine:** sono fili diagonali con lampadine che scintillano e hanno un bagliore. Seguono la curva dell'albero. Si regolano nel blocco `lights` di `src/config.js`.
+- **Alberi appesi:** di default restano appesi al punto in cui hai iniziato a disegnare (`hangFromTip: true`). Il tasto G passa alla caduta libera.
+- **Stella nell'immagine:** se invece l'immagine ha già una stella in cima, questa viene disegnata rigida, mai stirata né curvata, e appoggiata all'inizio della linea. Dove finisce la stella viene rilevato in automatico; il valore trovato compare nella console del browser come `[alberi] … starEnd 0.152 (auto)`. Se il rilevamento sbaglia, si forza per ogni immagine con `starEnd`: per esempio `starEnd: 0.15`, oppure `0` per disattivare la stella rigida.
+- **Riavvolgimento:** dopo `lifeTime` secondi (10 di default) l'albero si riavvolge dal tronco verso la punta seguendo il tracciato, e sparisce con il "pop" della stella. La velocità si regola con `retractSpeed`.
 
 ## Fisica
 

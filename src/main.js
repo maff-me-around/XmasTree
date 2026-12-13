@@ -1,6 +1,6 @@
 import { CONFIG, bounds, STEP } from './config.js';
 import { Renderer, Batch } from './renderer.js';
-import { createClayTree, analyzeTreeImage, createOrnamentAtlas, normalFromAlpha } from './textures.js';
+import { createClayTree, createClayStar, analyzeTreeImage, createOrnamentAtlas, normalFromAlpha } from './textures.js';
 import { Tree } from './tree.js';
 
 const canvas = document.getElementById('stage');
@@ -8,6 +8,8 @@ const hint = document.getElementById('hint');
 const toast = document.getElementById('toast');
 const renderer = new Renderer(canvas);
 const batch = new Batch();
+const glowBatch = new Batch();
+let now = 0; // secondi, per lo scintillio delle lucine
 
 function resize() {
   bounds.w = window.innerWidth;
@@ -78,9 +80,14 @@ function pickVariant() {
   return variants[i];
 }
 
+const hexRgb = (h) => { const n = parseInt(h.slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
+CONFIG.lights.colors = CONFIG.lights.colors.map((c) => (typeof c === 'string' ? hexRgb(c) : c));
 const atlas = createOrnamentAtlas(CONFIG.ornamentColors);
 const atlasTex = renderer.texture(atlas.albedo);
 const atlasNrm = renderer.texture(atlas.normal, false);
+const clayStar = createClayStar(CONFIG.starColors);
+const starTex = renderer.texture(clayStar.albedo);
+const starNrm = renderer.texture(clayStar.normal, false);
 
 // ── Stato e input ────────────────────────────────────────────
 let trees = [];
@@ -218,6 +225,16 @@ function drawTree(t) {
       limL: L(limL[a0], limL[j0]), limR: L(limR[a0], limR[j0]), st: stretchAt(j0) });
   }
   for (let i = j0; i < n; i++) {
+    if (P[i].v > 1) {
+      // oltre il fondo del tronco (riavvolgimento): chiude esattamente a v = 1
+      if (i > j0) {
+        const a0 = i - 1, f = (1 - P[a0].v) / (P[i].v - P[a0].v || 1);
+        const L = (x, y) => x + (y - x) * f;
+        samples.push({ x: L(t.sx[a0], t.sx[i]), y: L(t.sy[a0], t.sy[i]), nx: t.nx[a0], ny: t.ny[a0], v: 1,
+          limL: limL[a0], limR: limR[a0], st: stretchAt(a0) });
+      }
+      break;
+    }
     samples.push({ x: t.sx[i], y: t.sy[i], nx: t.nx[i], ny: t.ny[i], v: P[i].v, limL: limL[i], limR: limR[i], st: stretchAt(i) });
   }
 
@@ -274,7 +291,68 @@ function drawTree(t) {
   }
   renderer.draw(V.tex, V.ntex, batch, { lit: V.lit });
 
+  drawLights(t);
+  if (!(se > 0) && CONFIG.starSize > 0 && samples.length) drawClayStar(t, samples);
   drawOrnaments(t);
+}
+
+// lucine: fili scuri + lampadine + bagliore additivo che scintilla
+function drawLights(t) {
+  if (!t.lights.length) return;
+  const L = CONFIG.lights, a = t.alpha;
+  const sc = Math.max(0, Math.min(1.2, (t.halfW * 2) / 170)) * (t.retracting ? 1 : 1);
+  if (sc < 0.05) return;
+  batch.reset();
+  glowBatch.reset();
+  const [wr, wg, wb] = L.wireColor;
+  const p0 = { x: 0, y: 0 }, p1 = { x: 0, y: 0 };
+  for (const st of t.lights) {
+    let prev = null;
+    for (const q of st.pts) {
+      if (!q.on) { prev = null; continue; }
+      t.sample(q.u, q.v, p1);
+      if (prev) batch.line(p0.x, p0.y, p1.x, p1.y, L.wireWidth, atlas.tube, wr, wg, wb, a * 0.9);
+      p0.x = p1.x; p0.y = p1.y;
+      prev = q;
+    }
+    for (const b of st.bulbs) {
+      t.sample(b.u, b.v, p1);
+      const tw = 0.55 + 0.45 * Math.sin(now * b.speed + b.phase);
+      const [r, g, bl] = b.color;
+      const rc = L.size * sc;
+      batch.quad(p1.x - rc, p1.y - rc, p1.x + rc, p1.y - rc, p1.x - rc, p1.y + rc, p1.x + rc, p1.y + rc,
+        atlas.bulb, Math.min(1, r * 0.6 + 0.4 * tw), Math.min(1, g * 0.6 + 0.4 * tw), Math.min(1, bl * 0.6 + 0.4 * tw), a);
+      const rg = L.glow * sc * (0.75 + 0.5 * tw);
+      const k = L.glowStrength * tw * a;
+      glowBatch.quad(p1.x - rg, p1.y - rg, p1.x + rg, p1.y - rg, p1.x - rg, p1.y + rg, p1.x + rg, p1.y + rg,
+        atlas.glow, r * k, g * k, bl * k, 1);
+    }
+  }
+  renderer.draw(atlasTex, atlasNrm, batch, { lit: true, spec: [20, 0.5] });
+  renderer.draw(atlasTex, atlasNrm, glowBatch, { lit: false, additive: true });
+}
+
+// stella in plastilina sulla punta: rigida, orientata lungo l'inizio della linea
+function drawClayStar(t, samples) {
+  const size = t.drawnStarSize;
+  if (size < 0.5) return;
+  const A = samples[0];
+  const B = samples[Math.min(samples.length - 1, 3)];
+  let tx = B.x - A.x, ty = B.y - A.y;
+  let l = Math.hypot(tx, ty);
+  if (l < 1) { tx = A.ny; ty = -A.nx; l = 1; }
+  tx /= l; ty /= l;                       // direzione verso l'interno dell'albero
+  const nx = -ty, ny = tx;
+  const h = size / 2;
+  const cx = A.x - tx * size * (0.5 - CONFIG.starOverlap), cy = A.y - ty * size * (0.5 - CONFIG.starOverlap);
+  const topx = cx - tx * h, topy = cy - ty * h, botx = cx + tx * h, boty = cy + ty * h;
+  batch.reset();
+  batch.quad(
+    topx - nx * h, topy - ny * h, topx + nx * h, topy + ny * h,
+    botx - nx * h, boty - ny * h, botx + nx * h, boty + ny * h,
+    [0, 0, 1, 1], 1, 1, 1, t.alpha, [nx, ny, tx, ty],
+  );
+  renderer.draw(starTex, starNrm, batch, { lit: true, spec: [30, 0.35] });
 }
 
 function drawOrnaments(t) {
@@ -320,9 +398,10 @@ function drawDebug(t) {
 let lastTime = performance.now();
 let acc = 0;
 
-function frame(now) {
-  const dt = Math.min(0.05, (now - lastTime) / 1000);
-  lastTime = now;
+function frame(ts) {
+  const dt = Math.min(0.05, (ts - lastTime) / 1000);
+  lastTime = ts;
+  now = ts / 1000;
 
   if (current) {
     const f = 1 - Math.pow(CONFIG.smoothing, dt * 60);

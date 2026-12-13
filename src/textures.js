@@ -339,6 +339,33 @@ export function createClayTree(seed) {
   return { albedo, normal, trunkStart: ts };
 }
 
+// ── Stella in plastilina (disegnata a parte, rigida, sulla punta) ──
+function sdStar(cx, cy, R, r, round) {
+  const pts = [];
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 5, rr = i % 2 === 0 ? R : r;
+    pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]);
+  }
+  return (x, y) => {
+    let d = 1e9, inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const [ax, ay] = pts[j], [bx, by] = pts[i];
+      const ex = bx - ax, ey = by - ay, wx = x - ax, wy = y - ay;
+      const t = clamp((wx * ex + wy * ey) / (ex * ex + ey * ey), 0, 1);
+      d = Math.min(d, Math.hypot(wx - ex * t, wy - ey * t));
+      if ((ay > y) !== (by > y) && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
+    }
+    return (inside ? -d : d) - round;
+  };
+}
+
+export function createClayStar(colors = ['#ffe27a', '#f0b12a']) {
+  const S = 256, g = new ClayCanvas(S, S);
+  const c = S / 2, R = S * 0.42, round = S * 0.05;
+  g.add({ sdf: sdStar(c, c + S * 0.03, R - round, R * 0.48 - round, round), bbox: [0, 0, S, S], r: S * 0.16, z: 0, k: 6, color: vGrad(colors[0], colors[1], c - R, c + R) });
+  return g.finish();
+}
+
 // Normal map per immagini esterne senza normal map: "gonfia" la silhouette.
 export function normalFromAlpha(source) {
   const W = source.width, H = source.height;
@@ -419,7 +446,7 @@ function detectStar(raw, AH) {
 // ── Atlas palline (albedo + normal) ──────────────────────────
 // cella 0 = piatto bianco, cella 1 = tubo (fili), poi una sfera per colore.
 export function createOrnamentAtlas(colors) {
-  const C = 64, n = colors.length + 2;
+  const C = 64, n = colors.length + 4; // + cella "bulbo" e cella "bagliore" in fondo
   const W = C * n, H = C;
   const albedo = document.createElement('canvas');
   const normal = document.createElement('canvas');
@@ -440,6 +467,15 @@ export function createOrnamentAtlas(colors) {
         al = 1;
         ny = clamp((ly - 32) / 28, -0.95, 0.95);
         nz = Math.sqrt(1 - ny * ny);
+      } else if (cell === n - 1) {
+        // bagliore: gradiente radiale morbido
+        const d = Math.hypot(lx - 32, ly - 32) / 31;
+        al = Math.pow(clamp(1 - d, 0, 1), 2.2);
+      } else if (cell === n - 2) {
+        // bulbo: sfera bianca (colorata dal vertice)
+        const dx = (lx - 32) / 28, dy = (ly - 32) / 28, d = Math.hypot(dx, dy);
+        al = clamp((1 - d) * 28 + 0.5, 0, 1);
+        if (al > 0) { const dd = Math.min(0.999, d); nx = dx; ny = dy; nz = Math.sqrt(1 - dd * dd); }
       } else {
         const dx = (lx - 32) / 28, dy = (ly - 32) / 28;
         const d = Math.hypot(dx, dy);
@@ -463,5 +499,7 @@ export function createOrnamentAtlas(colors) {
     white: uv(28, 28, 36, 36),
     tube: uv(C + 8, 5, C + 56, 59),
     balls: cols.map((_, i) => uv(C * (i + 2) + 1, 1, C * (i + 3) - 1, C - 1)),
+    bulb: uv(C * (n - 2) + 1, 1, C * (n - 1) - 1, C - 1),
+    glow: uv(C * (n - 1) + 1, 1, C * n - 1, C - 1),
   };
 }
