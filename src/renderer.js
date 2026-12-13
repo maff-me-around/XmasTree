@@ -158,9 +158,7 @@ export class Renderer {
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
     gl.bufferData(gl.ARRAY_BUFFER, batch.data.subarray(0, batch.count * FLOATS_PER_VERTEX), gl.STREAM_DRAW);
-    if (opts.additive) gl.blendFunc(gl.ONE, gl.ONE);
     gl.drawArrays(gl.TRIANGLES, 0, batch.count);
-    if (opts.additive) gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
 }
 
@@ -197,6 +195,12 @@ export class Batch {
     this.vert(x1, y1, u1, v0, r, g, b, a, ux, uy, vx, vy);
     this.vert(x3, y3, u1, v1, r, g, b, a, ux, uy, vx, vy);
     this.vert(x2, y2, u0, v1, r, g, b, a, ux, uy, vx, vy);
+  }
+  // punto morbido centrato; add = true → additivo (alone luminoso)
+  glow(x, y, rad, uv, r, g, b, a, add = false) {
+    const start = this.count;
+    this.quad(x - rad, y - rad, x + rad, y - rad, x - rad, y + rad, x + rad, y + rad, uv, r, g, b, a);
+    if (add) for (let i = start; i < this.count; i++) this.data[i * FLOATS_PER_VERTEX + 7] = 0;
   }
   // segmento spesso: u lungo il segmento, v attraverso (per il tubo dei fili)
   line(ax, ay, bx, by, w, uv, r, g, b, a) {

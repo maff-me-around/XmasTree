@@ -359,22 +359,15 @@ function sdStar(cx, cy, R, r, round, points = 5) {
   };
 }
 
-const shadeHex = (h, amt) => {
-  const c = hex(h), t = amt < 0 ? 0 : 1, p = Math.abs(amt);
-  const to = (v) => Math.round((v + (t - v) * p) * 255).toString(16).padStart(2, '0');
-  return '#' + c.map(to).join('');
-};
-
-// Stella in plastilina. opts: { points, inner (rapporto raggio interno), round, puff }
-// Il centro geometrico della stella coincide con il centro della texture.
-export function createClayStar(color = '#f1ae2c', opts = {}) {
+// colors = [colore in alto, colore in basso]; opts = { inner, round, puff }
+// Il centro della stella coincide con il centro della texture.
+export function createClayStar(colors, opts = {}) {
   const S = 256, g = new ClayCanvas(S, S);
-  const points = opts.points ?? 5, inner = opts.inner ?? 0.48;
   const c = S / 2, R = S * 0.43, round = S * (opts.round ?? 0.05);
   g.add({
-    sdf: sdStar(c, c, R - round, R * inner - round, round, points),
+    sdf: sdStar(c, c, R - round, R * (opts.inner ?? 0.48) - round, round, 5),
     bbox: [0, 0, S, S], r: S * (opts.puff ?? 0.16), z: 0, k: 6,
-    color: vGrad(shadeHex(color, 0.28), shadeHex(color, -0.12), c - R, c + R),
+    color: vGrad(colors[0], colors[1], c - R, c + R),
   });
   return g.finish();
 }
@@ -424,7 +417,6 @@ export function analyzeTreeImage(source) {
     profile[y] = Math.min(0.5, Math.max(0.03, m + 0.02));
   }
   return {
-    starEnd: detectStar(raw, AH),
     profAt(v) {
       const f = clamp(v, 0, 1) * (AH - 1);
       const i = Math.floor(f), t = f - i;
@@ -436,30 +428,10 @@ export function analyzeTreeImage(source) {
   };
 }
 
-// Trova dove finisce la stella in cima: la silhouette si allarga (punte della stella),
-// poi si stringe di colpo nel "collo" dove inizia la chioma. Se non c'è un collo
-// chiaro nel primo 35% dell'immagine, non c'è una stella separata (0).
-function detectStar(raw, AH) {
-  const y0 = raw.findIndex((w) => w > 0.005);
-  if (y0 < 0) return 0;
-  const lim = Math.floor(AH * 0.3);
-  let runMax = 0;
-  for (let y = y0; y < lim; y++) {
-    if (raw[y] >= runMax) { runMax = raw[y]; continue; }
-    if (runMax > 0.02 && raw[y] < runMax * 0.7) {
-      // il collo è il punto più stretto prima che la chioma superi la stella
-      let ym = y;
-      for (let z = y; z < lim && raw[z] <= runMax; z++) if (raw[z] < raw[ym]) ym = z;
-      return Math.min(0.3, (ym + 1) / AH);
-    }
-  }
-  return 0;
-}
-
 // ── Atlas palline (albedo + normal) ──────────────────────────
-// cella 0 = piatto bianco, cella 1 = tubo (fili), poi una sfera per colore.
+// cella 0 = piatto bianco, cella 1 = tubo (fili), poi una sfera per colore, ultima = alone morbido.
 export function createOrnamentAtlas(colors) {
-  const C = 64, n = colors.length + 4; // + cella "bulbo" e cella "bagliore" in fondo
+  const C = 64, n = colors.length + 3;
   const W = C * n, H = C;
   const albedo = document.createElement('canvas');
   const normal = document.createElement('canvas');
@@ -476,19 +448,14 @@ export function createOrnamentAtlas(colors) {
       const cell = Math.floor(x / C), lx = (x % C) + 0.5, ly = y + 0.5;
       let nx = 0, ny = 0, nz = 1, r = 1, g = 1, b = 1, al = 0;
       if (cell === 0) { al = 1; }
+      else if (cell === n - 1) {
+        const d = Math.hypot(lx - 32, ly - 32) / 31;
+        al = Math.pow(clamp(1 - d, 0, 1), 2.2);
+      }
       else if (cell === 1) {
         al = 1;
         ny = clamp((ly - 32) / 28, -0.95, 0.95);
         nz = Math.sqrt(1 - ny * ny);
-      } else if (cell === n - 1) {
-        // bagliore: gradiente radiale morbido
-        const d = Math.hypot(lx - 32, ly - 32) / 31;
-        al = Math.pow(clamp(1 - d, 0, 1), 2.2);
-      } else if (cell === n - 2) {
-        // bulbo: sfera bianca (colorata dal vertice)
-        const dx = (lx - 32) / 28, dy = (ly - 32) / 28, d = Math.hypot(dx, dy);
-        al = clamp((1 - d) * 28 + 0.5, 0, 1);
-        if (al > 0) { const dd = Math.min(0.999, d); nx = dx; ny = dy; nz = Math.sqrt(1 - dd * dd); }
       } else {
         const dx = (lx - 32) / 28, dy = (ly - 32) / 28;
         const d = Math.hypot(dx, dy);
@@ -512,7 +479,6 @@ export function createOrnamentAtlas(colors) {
     white: uv(28, 28, 36, 36),
     tube: uv(C + 8, 5, C + 56, 59),
     balls: cols.map((_, i) => uv(C * (i + 2) + 1, 1, C * (i + 3) - 1, C - 1)),
-    bulb: uv(C * (n - 2) + 1, 1, C * (n - 1) - 1, C - 1),
     glow: uv(C * (n - 1) + 1, 1, C * n - 1, C - 1),
   };
 }

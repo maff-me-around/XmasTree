@@ -23,7 +23,7 @@ ap.add_argument("--trunk-len", type=float, default=0.11, help="lunghezza tronco 
 ap.add_argument("--trunk-width", type=float, default=0.075, help="larghezza tronco (frazione della larghezza)")
 ap.add_argument("--trunk-color", default="#58341e")
 ap.add_argument("--no-trunk", action="store_true")
-ap.add_argument("--trunk-start", type=float, default=None, help="con --no-trunk: dove inizia il tronco (0..1); se omesso viene rilevato")
+ap.add_argument("--trunk-start", type=float, default=None, help="con --no-trunk: dove inizia il tronco (0..1)")
 ap.add_argument("--no-defringe", action="store_true")
 a = ap.parse_args()
 
@@ -55,21 +55,9 @@ if not a.no_defringe:
     tree = np.concatenate([rgb, a_[..., None] * 255], -1)
 
 Ht, W = tree.shape[:2]
-def detect_trunk_start(alpha):
-    # fondo della chioma: risalendo dal basso, la prima riga molto più larga del tronco
-    H = alpha.shape[0]
-    widths = np.array([(np.ptp(np.where(r > 0.5)[0]) if (r > 0.5).any() else 0) for r in alpha])
-    ys = np.where(widths > 0)[0]
-    bottom = ys.max()
-    trunk_w = np.median(widths[max(0, bottom - int(H * 0.08)):bottom + 1])
-    for y in range(bottom, 0, -1):
-        if widths[y] > trunk_w * 1.8:
-            return (y + 1) / H
-    return 0.88
-
 if a.no_trunk:
     out = tree
-    ts = a.trunk_start if a.trunk_start is not None else detect_trunk_start(tree[..., 3] / 255)
+    ts = a.trunk_start if a.trunk_start is not None else 0.88
 else:
     tl = int(Ht * a.trunk_len)
     H = Ht + tl

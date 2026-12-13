@@ -37,7 +37,8 @@ export class LightString {
     const A = tree.sample(this.cur[0], this.cur[1], tmpA);
     const B = tree.sample(this.cur[2], this.cur[3], tmpB);
     // mentre disegni il filo si allunga insieme all'albero; dopo il rilascio resta fisso
-    if (tree.drawing) this.rest = (Math.hypot(B.x - A.x, B.y - A.y) * C.lightsSlack) / (N - 1);
+    // mentre disegni (e mentre si riavvolge) il filo segue la lunghezza dell'albero
+    if (tree.drawing || tree.retracting) this.rest = (Math.hypot(B.x - A.x, B.y - A.y) * C.lightsSlack) / (N - 1);
 
     const g = C.gravity * C.lightsGravity * STEP * STEP;
     for (let i = 1; i < N - 1; i++) {
