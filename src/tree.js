@@ -84,37 +84,41 @@ const tmp = { x: 0, y: 0 };
 
 // Lucine: fili che attraversano la chioma in diagonale (in coordinate texture,
 // quindi si curvano e si stirano con l'albero) con lampadine a intervalli.
-function makeLights(V) {
+// Nascono uno alla volta mentre disegni, come le palline.
+function makeStrand(V, vc, tilt, time) {
   const L = CONFIG.lights;
   const se = V.starEnd || 0, ts = V.trunkStart;
-  const strands = [];
-  const n = L.strands;
-  const tilt = (Math.random() < 0.5 ? -1 : 1) * L.tilt;
-  for (let k = 0; k < n; k++) {
-    const vc = se + (ts - se) * (0.12 + (0.8 * (k + 0.5)) / n) + (Math.random() - 0.5) * 0.02;
-    const sag = L.sag * (0.7 + Math.random() * 0.6);
-    const vAt = (u) => vc + tilt * (u - 0.5) + sag * Math.sin(Math.PI * u);
-    // campioni del filo, solo dove c'è chioma
-    const pts = [];
-    for (let i = 0; i <= 40; i++) {
-      const u = i / 40, v = vAt(u);
-      pts.push({ u, v, on: v > se && v < ts && V.alphaAt(u, v) > 160 });
-    }
-    const bulbs = [];
-    for (let u = Math.random() * L.spacing; u < 1; u += L.spacing * (0.8 + Math.random() * 0.4)) {
-      const v = vAt(u);
-      if (v > se && v < ts && V.alphaAt(u, v) > 200) {
-        bulbs.push({
-          u, v,
-          color: L.colors[Math.floor(Math.random() * L.colors.length)],
-          phase: Math.random() * Math.PI * 2,
-          speed: L.twinkleSpeed * (0.6 + Math.random() * 0.8),
-        });
-      }
-    }
-    strands.push({ pts, bulbs });
+  const sag = L.sag * (0.7 + Math.random() * 0.6);
+  const vAt = (u) => vc + tilt * (u - 0.5) + sag * Math.sin(Math.PI * u);
+  const pts = [];
+  for (let i = 0; i <= 48; i++) {
+    const u = i / 48, v = vAt(u);
+    pts.push({ u, v, on: v > se && v < ts && V.alphaAt(u, v) > 160 });
   }
-  return strands;
+  const bulbs = [];
+  let last = -1;
+  for (let u = Math.random() * L.spacing; u < 1; u += L.spacing * (0.8 + Math.random() * 0.4)) {
+    const v = vAt(u);
+    if (v > se && v < ts && V.alphaAt(u, v) > 190) {
+      let c = Math.floor(Math.random() * L.colors.length);
+      if (c === last) c = (c + 1) % L.colors.length; // vicine sempre di colore diverso
+      last = c;
+      bulbs.push({ u, v, color: L.colors[c], phase: Math.random() * Math.PI * 2, speed: L.twinkleSpeed * (0.6 + Math.random() * 0.8) });
+    }
+  }
+  return { vc, pts, bulbs, born: time };
+}
+
+// sacchetto di colori: palline vicine sempre diverse, tutta la palette prima di ripetere
+function colorBag(n) {
+  let bag = [], last = -1;
+  return () => {
+    if (!bag.length) {
+      bag = [...Array(n).keys()].sort(() => Math.random() - 0.5);
+      if (bag[0] === last && n > 1) bag.push(bag.shift());
+    }
+    return (last = bag.shift());
+  };
 }
 
 export class Tree {
@@ -138,7 +142,14 @@ export class Tree {
     this.ornScale = 1;
     this.starArc = 0;
     this.starSprite = 0;
-    this.lights = CONFIG.lights.enabled ? makeLights(variant) : [];
+    this.lights = [];
+    this.lightTilt = (Math.random() < 0.5 ? -1 : 1) * CONFIG.lights.tilt;
+    this.time = 0;
+    this.nextColor = colorBag(CONFIG.ornamentColors.length);
+    // ogni albero ha la sua stella: forma/colore, grandezza e inclinazione un po' diversi
+    this.starVariant = Math.floor(Math.random() * 1e6);
+    this.starJitter = 1 + (Math.random() * 2 - 1) * CONFIG.starSizeJitter;
+    this.starRot = (Math.random() * 2 - 1) * CONFIG.starTilt;
   }
 
   _particle(x, y) {
@@ -361,9 +372,8 @@ export class Tree {
   }
 
   // stella disegnata dal codice (quando l'immagine non ne ha una): lato del quadrato in px
-  get drawnStarSize() {
-    const base = this.drawing ? this.halfW * 2 * CONFIG.starSize : this.starSize0;
-    return base * this.starScale;
+  get starBase() {
+    return (this.drawing ? this.halfW * 2 * CONFIG.starSize : this.starSize0) * this.starJitter;
   }
 
   // scala della stella: "pop" finale
@@ -386,10 +396,16 @@ export class Tree {
     }
     this.computeFrame();
 
+    this.time += STEP;
     if (this.drawing) {
       const target = Math.min(CONFIG.ornamentMax, Math.floor(this.length / CONFIG.ornamentEvery));
       let guard = 3;
       while (this.ornaments.length < target && guard-- > 0) if (!this._spawnOrnament()) break;
+      if (CONFIG.lights.enabled) {
+        const lt = Math.floor(this.length / CONFIG.lights.strandEvery);
+        let g2 = 2;
+        while (this.lights.length < lt && g2-- > 0) if (!this._spawnStrand()) break;
+      }
     }
     for (const o of this.ornaments) o.step(this);
 
@@ -543,6 +559,26 @@ export class Tree {
     return out;
   }
 
+  _spawnStrand() {
+    const V = this.variant, se = V.starEnd || 0, ts = V.trunkStart;
+    const minSep = CONFIG.lights.strandEvery * 0.8; // distanza minima tra i fili, in px sullo schermo
+    const q = { x: 0, y: 0 }, r = { x: 0, y: 0 };
+    for (let a = 0; a < 24; a++) {
+      const vc = se + (ts - se) * (0.06 + Math.random() * 0.9);
+      this.sample(0.5, vc, q);
+      let ok = true;
+      for (const l of this.lights) {
+        this.sample(0.5, l.vc, r);
+        if (Math.hypot(r.x - q.x, r.y - q.y) < minSep) { ok = false; break; }
+      }
+      if (ok) {
+        this.lights.push(makeStrand(V, vc, this.lightTilt * (0.7 + Math.random() * 0.6), this.time));
+        return true;
+      }
+    }
+    return false;
+  }
+
   _spawnOrnament() {
     const V = this.variant, C = CONFIG;
     const [v0, v1] = C.ornamentVRange;
@@ -563,7 +599,7 @@ export class Tree {
       }
       if (!ok) continue;
       const len = C.stringLength[0] + Math.random() * (C.stringLength[1] - C.stringLength[0]);
-      const color = Math.floor(Math.random() * C.ornamentColors.length);
+      const color = this.nextColor();
       this.ornaments.push(new Ornament(u, v, r, len, color, p.x, p.y));
       return true;
     }

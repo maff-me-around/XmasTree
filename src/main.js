@@ -9,6 +9,7 @@ const toast = document.getElementById('toast');
 const renderer = new Renderer(canvas);
 const batch = new Batch();
 const glowBatch = new Batch();
+const starBatch = new Batch();
 let now = 0; // secondi, per lo scintillio delle lucine
 
 function resize() {
@@ -81,13 +82,28 @@ function pickVariant() {
 }
 
 const hexRgb = (h) => { const n = parseInt(h.slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
-CONFIG.lights.colors = CONFIG.lights.colors.map((c) => (typeof c === 'string' ? hexRgb(c) : c));
+CONFIG.ornamentColors = CONFIG.ornamentColors || CONFIG.palette;
+CONFIG.lights.colors = (CONFIG.lights.colors || CONFIG.palette).map((c) => (typeof c === 'string' ? hexRgb(c) : c));
 const atlas = createOrnamentAtlas(CONFIG.ornamentColors);
 const atlasTex = renderer.texture(atlas.albedo);
 const atlasNrm = renderer.texture(atlas.normal, false);
-const clayStar = createClayStar(CONFIG.starColors);
-const starTex = renderer.texture(clayStar.albedo);
-const starNrm = renderer.texture(clayStar.normal, false);
+// stelle in plastilina: varianti di colore e forma (punte, spessore, rotondità)
+const starColors = CONFIG.starColors || CONFIG.palette;
+const starShapes = [
+  { points: 5, inner: 0.48, round: 0.05, puff: 0.16 },
+  { points: 5, inner: 0.42, round: 0.04, puff: 0.14 },
+  { points: 6, inner: 0.55, round: 0.05, puff: 0.17 },
+  { points: 5, inner: 0.55, round: 0.07, puff: 0.19 },
+  { points: 4, inner: 0.45, round: 0.05, puff: 0.15 },
+  { points: 5, inner: 0.38, round: 0.035, puff: 0.13 },
+  { points: 6, inner: 0.46, round: 0.04, puff: 0.15 },
+  { points: 5, inner: 0.52, round: 0.06, puff: 0.18 },
+];
+const stars = [];
+for (let i = 0; i < CONFIG.starVariants; i++) {
+  const st = createClayStar(starColors[i % starColors.length], starShapes[(i * 3) % starShapes.length]);
+  stars.push({ tex: renderer.texture(st.albedo), nrm: renderer.texture(st.normal, false) });
+}
 
 // ── Stato e input ────────────────────────────────────────────
 let trees = [];
@@ -289,10 +305,11 @@ function drawTree(t) {
       [0, 0, 1, se], 1, 1, 1, a, [nx, ny, tx, ty],
     );
   }
+  // la stella va sotto il resto del suo albero: se ci ripassi sopra disegnando, la copri
+  if (!(se > 0) && CONFIG.starSize > 0 && samples.length) drawClayStar(t, samples);
   renderer.draw(V.tex, V.ntex, batch, { lit: V.lit });
 
   drawLights(t);
-  if (!(se > 0) && CONFIG.starSize > 0 && samples.length) drawClayStar(t, samples);
   drawOrnaments(t);
 }
 
@@ -300,18 +317,20 @@ function drawTree(t) {
 function drawLights(t) {
   if (!t.lights.length) return;
   const L = CONFIG.lights, a = t.alpha;
-  const sc = Math.max(0, Math.min(1.2, (t.halfW * 2) / 170)) * (t.retracting ? 1 : 1);
+  const sc = Math.max(0.5, Math.min(1.2, (t.halfW * 2) / 170)) * (t.retracting ? t.ornScale : 1);
   if (sc < 0.05) return;
   batch.reset();
   glowBatch.reset();
   const [wr, wg, wb] = L.wireColor;
   const p0 = { x: 0, y: 0 }, p1 = { x: 0, y: 0 };
   for (const st of t.lights) {
+    const grow = Math.min(1, (t.time - st.born) / 0.25); // il filo appare morbido
+    if (grow <= 0) continue;
     let prev = null;
     for (const q of st.pts) {
       if (!q.on) { prev = null; continue; }
       t.sample(q.u, q.v, p1);
-      if (prev) batch.line(p0.x, p0.y, p1.x, p1.y, L.wireWidth, atlas.tube, wr, wg, wb, a * 0.9);
+      if (prev) batch.line(p0.x, p0.y, p1.x, p1.y, L.wireWidth, atlas.tube, wr, wg, wb, a * 0.9 * grow);
       p0.x = p1.x; p0.y = p1.y;
       prev = q;
     }
@@ -319,11 +338,11 @@ function drawLights(t) {
       t.sample(b.u, b.v, p1);
       const tw = 0.55 + 0.45 * Math.sin(now * b.speed + b.phase);
       const [r, g, bl] = b.color;
-      const rc = L.size * sc;
+      const rc = L.size * sc * grow;
       batch.quad(p1.x - rc, p1.y - rc, p1.x + rc, p1.y - rc, p1.x - rc, p1.y + rc, p1.x + rc, p1.y + rc,
         atlas.bulb, Math.min(1, r * 0.6 + 0.4 * tw), Math.min(1, g * 0.6 + 0.4 * tw), Math.min(1, bl * 0.6 + 0.4 * tw), a);
       const rg = L.glow * sc * (0.75 + 0.5 * tw);
-      const k = L.glowStrength * tw * a;
+      const k = L.glowStrength * tw * a * grow;
       glowBatch.quad(p1.x - rg, p1.y - rg, p1.x + rg, p1.y - rg, p1.x - rg, p1.y + rg, p1.x + rg, p1.y + rg,
         atlas.glow, r * k, g * k, bl * k, 1);
     }
@@ -332,9 +351,11 @@ function drawLights(t) {
   renderer.draw(atlasTex, atlasNrm, glowBatch, { lit: false, additive: true });
 }
 
-// stella in plastilina sulla punta: rigida, orientata lungo l'inizio della linea
+// stella in plastilina sulla punta: rigida, orientata lungo l'inizio della linea.
+// Il centro resta fisso: il "pop" finale la scala attorno al suo centro.
 function drawClayStar(t, samples) {
-  const size = t.drawnStarSize;
+  const base = t.starBase;
+  const size = base * t.starScale;
   if (size < 0.5) return;
   const A = samples[0];
   const B = samples[Math.min(samples.length - 1, 3)];
@@ -342,17 +363,22 @@ function drawClayStar(t, samples) {
   let l = Math.hypot(tx, ty);
   if (l < 1) { tx = A.ny; ty = -A.nx; l = 1; }
   tx /= l; ty /= l;                       // direzione verso l'interno dell'albero
-  const nx = -ty, ny = tx;
+  const off = base * (0.5 - CONFIG.starOverlap);
+  const cx = A.x - tx * off, cy = A.y - ty * off;
+  // inclinazione personale della stella
+  const c = Math.cos(t.starRot), sn = Math.sin(t.starRot);
+  const vx = tx * c - ty * sn, vy = tx * sn + ty * c;   // asse "giù" della stella
+  const ux = -vy, uy = vx;                              // asse "destra"
   const h = size / 2;
-  const cx = A.x - tx * size * (0.5 - CONFIG.starOverlap), cy = A.y - ty * size * (0.5 - CONFIG.starOverlap);
-  const topx = cx - tx * h, topy = cy - ty * h, botx = cx + tx * h, boty = cy + ty * h;
-  batch.reset();
-  batch.quad(
-    topx - nx * h, topy - ny * h, topx + nx * h, topy + ny * h,
-    botx - nx * h, boty - ny * h, botx + nx * h, boty + ny * h,
-    [0, 0, 1, 1], 1, 1, 1, t.alpha, [nx, ny, tx, ty],
+  const topx = cx - vx * h, topy = cy - vy * h, botx = cx + vx * h, boty = cy + vy * h;
+  starBatch.reset();
+  starBatch.quad(
+    topx - ux * h, topy - uy * h, topx + ux * h, topy + uy * h,
+    botx - ux * h, boty - uy * h, botx + ux * h, boty + uy * h,
+    [0, 0, 1, 1], 1, 1, 1, t.alpha, [ux, uy, vx, vy],
   );
-  renderer.draw(starTex, starNrm, batch, { lit: true, spec: [30, 0.35] });
+  const st = stars[t.starVariant % stars.length];
+  renderer.draw(st.tex, st.nrm, starBatch, { lit: true, spec: [30, 0.35] });
 }
 
 function drawOrnaments(t) {
@@ -370,7 +396,7 @@ function drawOrnaments(t) {
     const capH = r * CONFIG.capSize;
     const c0x = o.x + dx * r * 0.82, c0y = o.y + dy * r * 0.82;
     const topX = c0x + dx * capH, topY = c0y + dy * capH;
-    batch.line(anc.x, anc.y, topX, topY, CONFIG.stringWidth, atlas.tube, sr, sg, sb, a);
+    if (o.len > 0.5) batch.line(anc.x, anc.y, topX, topY, CONFIG.stringWidth, atlas.tube, sr, sg, sb, a);
     const q = (r * 32) / 28;
     batch.quad(o.x - q, o.y - q, o.x + q, o.y - q, o.x - q, o.y + q, o.x + q, o.y + q, atlas.balls[o.color], 1, 1, 1, a);
     if (capH > 0) {

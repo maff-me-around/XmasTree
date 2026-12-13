@@ -340,10 +340,10 @@ export function createClayTree(seed) {
 }
 
 // ── Stella in plastilina (disegnata a parte, rigida, sulla punta) ──
-function sdStar(cx, cy, R, r, round) {
+function sdStar(cx, cy, R, r, round, points = 5) {
   const pts = [];
-  for (let i = 0; i < 10; i++) {
-    const a = -Math.PI / 2 + (i * Math.PI) / 5, rr = i % 2 === 0 ? R : r;
+  for (let i = 0; i < points * 2; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / points, rr = i % 2 === 0 ? R : r;
     pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr]);
   }
   return (x, y) => {
@@ -359,10 +359,23 @@ function sdStar(cx, cy, R, r, round) {
   };
 }
 
-export function createClayStar(colors = ['#ffe27a', '#f0b12a']) {
+const shadeHex = (h, amt) => {
+  const c = hex(h), t = amt < 0 ? 0 : 1, p = Math.abs(amt);
+  const to = (v) => Math.round((v + (t - v) * p) * 255).toString(16).padStart(2, '0');
+  return '#' + c.map(to).join('');
+};
+
+// Stella in plastilina. opts: { points, inner (rapporto raggio interno), round, puff }
+// Il centro geometrico della stella coincide con il centro della texture.
+export function createClayStar(color = '#f1ae2c', opts = {}) {
   const S = 256, g = new ClayCanvas(S, S);
-  const c = S / 2, R = S * 0.42, round = S * 0.05;
-  g.add({ sdf: sdStar(c, c + S * 0.03, R - round, R * 0.48 - round, round), bbox: [0, 0, S, S], r: S * 0.16, z: 0, k: 6, color: vGrad(colors[0], colors[1], c - R, c + R) });
+  const points = opts.points ?? 5, inner = opts.inner ?? 0.48;
+  const c = S / 2, R = S * 0.43, round = S * (opts.round ?? 0.05);
+  g.add({
+    sdf: sdStar(c, c, R - round, R * inner - round, round, points),
+    bbox: [0, 0, S, S], r: S * (opts.puff ?? 0.16), z: 0, k: 6,
+    color: vGrad(shadeHex(color, 0.28), shadeHex(color, -0.12), c - R, c + R),
+  });
   return g.finish();
 }
 

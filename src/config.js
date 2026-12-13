@@ -6,7 +6,7 @@ export const CONFIG = {
   // ── Disegno ────────────────────────────────────────────────
   spacing: 9,            // distanza (px) tra i punti della spina dorsale
   smoothing: 0.35,       // "lazy brush" 0..0.9: più alto = linea più morbida ma più lag
-  maxPoints: 600,        // punti massimi per albero
+  maxPoints: 100000,     // nessun limite pratico alla lunghezza
 
   // ── Dimensioni albero ─────────────────────────────────────
   // La larghezza cresce con la lunghezza della linea (proporzioni originali)
@@ -48,12 +48,14 @@ export const CONFIG = {
 
   // ── Palline ───────────────────────────────────────────────
   ornamentEvery: 60,             // una pallina ogni N px di linea
-  ornamentMax: 40,
+  ornamentMax: 100000,
   ornamentRadius: [6, 10],
-  stringLength: [6, 20],
+  stringLength: [0, 0],          // 0 = pallina attaccata direttamente al ramo (niente filo)
   ornamentDamping: 0.994,
   ornamentVRange: [0.14, 0.97],  // dove possono nascere (frazione della chioma)
-  ornamentColors: ['#b3121c', '#d8a640', '#8c0d16', '#e9cf8c', '#c8202a', '#b8862b'],
+  // palette (dalla vostra illustrazione dei regali): palline, lucine e stelle
+  palette: ['#fb2b01', '#f87e3a', '#f1ae2c', '#bcd861', '#98c6f4', '#fab2d2', '#e4a6f0'],
+  ornamentColors: null,          // null = usa la palette
   ornamentSpec: [70, 0.9],          // riflesso: esponente (nitidezza), intensità
   stringColor: [0.95, 0.8, 0.45],
   stringWidth: 1.2,
@@ -63,30 +65,33 @@ export const CONFIG = {
   // ── Stella (disegnata dal codice se l'immagine non ne ha una) ──
   starSize: 0.42,        // lato della stella, in frazione della larghezza dell'albero (0 = niente stella)
   starOverlap: 0.3,      // quanto la stella si sovrappone alla punta
-  starColors: ['#ffe27a', '#f0b12a'],
+  starColors: null,      // null = usa la palette (ogni stella un colore e una forma un po' diversi)
+  starVariants: 8,       // quante stelle diverse generare
+  starSizeJitter: 0.15,  // ± variazione di grandezza
+  starTilt: 0.25,        // ± rotazione casuale (radianti)
 
   // ── Lucine ─────────────────────────────────────────────────
   lights: {
     enabled: true,
-    strands: 5,            // fili per albero
+    strandEvery: 48,       // un filo ogni N px di albero (nascono mentre disegni)
     tilt: 0.12,            // inclinazione dei fili
     sag: 0.035,            // quanto "pendono" i fili
-    spacing: 0.085,        // distanza tra le lampadine lungo il filo
-    size: 3.2,             // raggio della lampadina (px, albero largo 170 px)
-    glow: 16,              // raggio del bagliore
-    glowStrength: 0.75,
+    spacing: 0.06,         // distanza tra le lampadine lungo il filo
+    size: 4.6,             // raggio della lampadina (px, albero largo 170 px)
+    glow: 20,              // raggio del bagliore
+    glowStrength: 0.5,
     twinkleSpeed: 3,
-    wireColor: [0.16, 0.18, 0.16],
-    wireWidth: 1.2,
-    colors: ['#fff3c4', '#ff6fb5', '#7dff9a', '#8fb8ff', '#ffd45a', '#d58bff'],
+    wireColor: [0.12, 0.16, 0.13],
+    wireWidth: 1.3,
+    colors: null,          // null = usa la palette
   },
 
   // ── Vita e riavvolgimento ─────────────────────────────────
   lifeTime: 10,          // secondi dopo il rilascio prima di riavvolgersi (0 = mai)
-  retractSpeed: 1100,    // px/s del riavvolgimento lungo il tracciato
-  retractMin: 0.6,       // durata minima / massima (s)
-  retractMax: 2.2,
-  starPopTime: 0.35,     // "pop" finale della stella
+  retractSpeed: 2600,    // px/s del riavvolgimento lungo il tracciato
+  retractMin: 0.35,      // durata minima / massima (s)
+  retractMax: 0.9,
+  starPopTime: 0.22,     // "pop" finale della stella
 
   // ── Gestione scena ────────────────────────────────────────
   maxTrees: 20,          // oltre questo numero i più vecchi svaniscono

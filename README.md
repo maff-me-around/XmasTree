@@ -46,7 +46,8 @@ Puoi anche modificare i parametri al volo dalla console del browser, ad esempio 
 
 ## Stella, lucine e riavvolgimento
 
-- **Stella in plastilina:** se l'immagine non ha una stella (`starEnd: 0`), il codice ne disegna una rigida sulla punta. Si regola con `starSize`, `starOverlap` e `starColors`.
+- **Palette:** palline, lucine e stelle prendono i colori da `palette` in `src/config.js`. Le palline vicine hanno sempre colori diversi.
+- **Stella in plastilina:** se l'immagine non ha una stella (`starEnd: 0`), il codice ne disegna una rigida sulla punta. Ogni albero ha una stella un po' diversa per colore, forma, grandezza e inclinazione (`starVariants`, `starSizeJitter`, `starTilt`). Sta sotto il suo albero: se ci ripassi sopra disegnando, la copri.
 - **Lucine:** sono fili diagonali con lampadine che scintillano e hanno un bagliore. Seguono la curva dell'albero. Si regolano nel blocco `lights` di `src/config.js`.
 - **Alberi appesi:** di default restano appesi al punto in cui hai iniziato a disegnare (`hangFromTip: true`). Il tasto G passa alla caduta libera.
 - **Stella nell'immagine:** se invece l'immagine ha già una stella in cima, questa viene disegnata rigida, mai stirata né curvata, e appoggiata all'inizio della linea. Dove finisce la stella viene rilevato in automatico; il valore trovato compare nella console del browser come `[alberi] … starEnd 0.152 (auto)`. Se il rilevamento sbaglia, si forza per ogni immagine con `starEnd`: per esempio `starEnd: 0.15`, oppure `0` per disattivare la stella rigida.
