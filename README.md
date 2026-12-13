@@ -1,7 +1,7 @@
 # Alberi warp
 
 Clicca e trascina: la linea diventa un albero di Natale ricavato da un'immagine e stirato lungo il tracciato (in stile BAO Boa).
-Il tronco è già presente mentre disegni (è l'ultimo tratto della linea); quando rilasci il mouse l'albero cade come gomma. Le palline restano agganciate ai rami e dondolano per gravità. Mentre disegni compaiono i fili di lucine, appesi da un bordo all'altro della chioma (tra la stella e il tronco), che pendono e ondeggiano seguendo la fisica.
+Quando rilasci il mouse spunta il tronco e l'albero cade come gomma. Le palline restano agganciate ai rami e dondolano per gravità.
 
 ## Avvio con Visual Studio Code
 
@@ -29,7 +29,6 @@ Non ci sono dipendenze né build: è WebGL2 puro.
 - `src/config.js`: **tutti i parametri** (fisica, larghezze, palline, immagini…)
 - `src/tree.js`: spina dorsale, rimappatura UV continua, fisica (Verlet + shape matching), tronco
 - `src/ornament.js`: palline (pendoli ancorati in coordinate texture)
-- `src/lights.js`: fili di lucine (catene Verlet ancorate ai bordi della chioma)
 - `src/textures.js`: analisi della silhouette, atlas delle palline, alberi in plastilina procedurali (alternativa)
 - `src/renderer.js`: renderer WebGL2
 - `src/main.js`: input, loop, disegno della mesh, anti-ripiegamento nelle curve
@@ -43,7 +42,12 @@ Puoi anche modificare i parametri al volo dalla console del browser, ad esempio 
 - Si usa **un'unica immagine** per albero, senza tagli.
 - Finché la linea non supera `maxWidth`, l'albero mantiene le **proporzioni originali** e cresce mentre disegni. Oltre quel limite si allunga il centro della chioma secondo una curva morbida (`stretchProfile`): punta e base restano quasi intatte.
 - Nelle curve strette, sul lato interno, la larghezza viene limitata al raggio di curvatura (`foldSafety`). Così l'immagine si comprime invece di ripiegarsi su se stessa.
-- Il tronco (l'immagine da `trunkStart` in giù) occupa l'ultimo tratto della linea alle sue proporzioni naturali, già mentre disegni: l'albero finito è lungo esattamente quanto la linea.
+- Mentre disegni si vede solo la chioma, cioè l'immagine fino a `trunkStart`. Al rilascio la stessa immagine prosegue con il tronco.
+
+## Stella e riavvolgimento
+
+- **Stella:** la stella in cima all'immagine viene disegnata rigida, mai stirata né curvata, e appoggiata all'inizio della linea. Dove finisce la stella viene rilevato in automatico; il valore trovato compare nella console del browser come `[alberi] … starEnd 0.152 (auto)`. Se il rilevamento sbaglia, si forza per ogni immagine con `starEnd`: per esempio `starEnd: 0.15`, oppure `0` per disattivare la stella rigida.
+- **Riavvolgimento:** dopo `lifeTime` secondi (10 di default) l'albero si riavvolge dalla punta verso il tronco seguendo il tracciato, e sparisce con il "pop" della stella. La velocità si regola con `retractSpeed`.
 
 ## Fisica
 
@@ -76,7 +80,7 @@ python tools/prepara_albero.py mio-albero.png assets/trees/albero-02.png --no-tr
 ```js
 treeImages: [
   { src: 'assets/trees/albero-foto.png', trunkStart: 0.9004 },
-  { src: 'assets/trees/albero-02.png', trunkStart: 0.9011 },
+  { src: 'assets/trees/albero-02.png', trunkStart: 0.9011, starEnd: 0.15 }, // starEnd facoltativo
 ],
 ```
 
