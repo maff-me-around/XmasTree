@@ -1,6 +1,5 @@
 import { CONFIG, bounds, STEP } from './config.js';
 import { Ornament } from './ornament.js';
-import { updateLights } from './lights.js';
 
 // ─────────────────────────────────────────────────────────────
 //  Albero = spina dorsale di particelle (Verlet) + immagine unica
@@ -96,12 +95,14 @@ export class Tree {
     this.bends = [];
     this.longBends = [];
     this.ornaments = [];
-    this.lights = [];
-    this.lightsFlip = Math.random() < 0.5;
     this.alpha = 1;
     this.dying = false;
     this.dead = false;
     this.trunkT = 1;
+    this.retracting = false;
+    this.ornScale = 1;
+    this.starArc = 0;
+    this.starSprite = 0;
   }
 
   _particle(x, y) {
@@ -130,33 +131,61 @@ export class Tree {
   layout() {
     const P = this.pts, n = P.length, V = this.variant, C = CONFIG;
     if (n < 2) return;
-    const s = new Float32Array(n);
-    for (let i = 1; i < n; i++) s[i] = s[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y);
+    const s = this._arc();
     const L = s[n - 1];
     this.length = L;
-
-    const ts = V.trunkStart;
-    // larghezza che manterrebbe le proporzioni originali (tronco compreso), entro min/max
-    const W = clamp(L * V.aspect, C.minWidth, C.maxWidth);
+    // larghezza che manterrebbe le proporzioni originali, entro min/max
+    const W = clamp((L * V.aspect) / V.trunkStart, C.minWidth, C.maxWidth);
     this.halfW = W / 2;
-    const k = W / V.width;                 // px schermo per pixel immagine
-    // il tronco occupa l'ultimo tratto della linea, alle sue proporzioni naturali
-    const Lt = Math.min((1 - ts) * V.height * k, L * 0.25);
-    const Lc = L - Lt;                     // tratto della chioma
-    const Lnat = ts * V.height * k;        // lunghezza "naturale" della chioma
-    const lut = buildLUT(Lc / Lnat);
+    this._mapSpine(s, 0, L, W, false, null);
+    this.computeFrame(); // il disegno può avvenire prima del prossimo passo fisico
+  }
 
-    // inversione della LUT: per ogni punto, quale v dell'immagine gli tocca
+  _arc() {
+    const P = this.pts, n = P.length;
+    const s = this._s && this._s.length >= n ? this._s : (this._s = new Float32Array(n * 2));
+    s[0] = 0;
+    for (let i = 1; i < n; i++) s[i] = s[i - 1] + Math.hypot(P[i].x - P[i - 1].x, P[i].y - P[i - 1].y);
+    return s;
+  }
+
+  // Distribuisce l'immagine lungo il tratto di spina [s0, s1]:
+  //   stella (rigida, mai stirata) → chioma (rimappatura morbida) → tronco (proporzioni naturali)
+  // starFixed = lunghezza della stella da mantenere (durante il riavvolgimento), altrimenti naturale.
+  _mapSpine(s, s0, s1, W, withTrunk, starFixed) {
+    const P = this.pts, n = P.length, V = this.variant;
+    const ts = V.trunkStart, se = V.starEnd || 0;
+    const k = W / V.width;
+    const R = Math.max(0, s1 - s0);
+
+    let starArc = 0, starSprite = 0;
+    if (se > 0) {
+      if (starFixed != null) { starSprite = starFixed; starArc = Math.min(starFixed, R); }
+      else { starSprite = Math.min(se * V.height * k, R * 0.45); starArc = starSprite; }
+    }
+    let trunkLen = withTrunk ? (1 - ts) * V.height * k : 0;
+    const rem = Math.max(0, R - starArc);
+    if (trunkLen > rem * 0.5) trunkLen = rem * 0.5;
+    const folLen = rem - trunkLen;
+    const folNat = Math.max(1e-3, (ts - se) * V.height * k);
+    const lut = buildLUT(Math.max(1e-3, folLen) / folNat);
+    this.starArc = starArc;
+    this.starSprite = starSprite;
+
     let j = 0;
     for (let i = 0; i < n; i++) {
-      if (s[i] > Lc) { P[i].v = ts + ((s[i] - Lc) / (Lt || 1)) * (1 - ts); continue; }
-      const f = s[i] / (Lc || 1);
-      while (j < LUT_N - 1 && lut[j + 1] < f) j++;
-      const t = clamp((f - lut[j]) / (lut[j + 1] - lut[j] || 1), 0, 1);
-      P[i].v = ((j + t) / LUT_N) * ts;
+      const si = s[i] - s0;
+      let v;
+      if (si < 0) v = -1 + si * 1e-4;                       // già riavvolto: nascosto
+      else if (si < starArc) v = se * (si / starArc);
+      else if (si <= starArc + folLen || !withTrunk) {
+        const f = folLen > 0 ? clamp((si - starArc) / folLen, 0, 1) : 1;
+        while (j < LUT_N - 1 && lut[j + 1] < f) j++;
+        const t = clamp((f - lut[j]) / (lut[j + 1] - lut[j] || 1), 0, 1);
+        v = se + ((j + t) / LUT_N) * (ts - se);
+      } else v = ts + (1 - ts) * Math.min(1, (si - starArc - folLen) / (trunkLen || 1));
+      P[i].v = v;
     }
-    P[n - 1].v = 1;
-    this.computeFrame(); // il disegno può avvenire prima del prossimo passo fisico
   }
 
   // ── Rilascio: tronco + fisica ──────────────────────────────
@@ -174,39 +203,73 @@ export class Tree {
 
     const P = this.pts;
     const n = P.length;
-    // il tronco è già nella linea: nessun punto da aggiungere
+
+    // tronco: stessa immagine, porzione [trunkStart, 1], alle proporzioni naturali
+    const k = (this.halfW * 2) / V.width;
+    const trunkLen = (1 - V.trunkStart) * V.height * k;
+    const m = Math.max(2, Math.round(trunkLen / S));
+    const a = P[Math.max(0, n - 5)], b = P[n - 1];
+    let dx = b.x - a.x, dy = b.y - a.y;
+    const d = Math.hypot(dx, dy) || 1;
+    dx /= d; dy /= d;
+    for (let j = 1; j <= m; j++) {
+      const p = this._particle(b.x + dx * j * 0.5, b.y + dy * j * 0.5);
+      p.v = V.trunkStart + ((1 - V.trunkStart) * j) / m;
+      P.push(p);
+    }
 
     // vincoli
-    for (let i = 0; i < n - 1; i++) {
-      const rest = Math.hypot(P[i + 1].x - P[i].x, P[i + 1].y - P[i].y);
-      this.segments.push({ a: P[i], b: P[i + 1], rest, target: rest, trunk: false });
+    const segRest = trunkLen / m;
+    for (let i = 0; i < P.length - 1; i++) {
+      const trunk = i >= n - 1;
+      const rest = trunk ? segRest : Math.hypot(P[i + 1].x - P[i].x, P[i + 1].y - P[i].y);
+      this.segments.push({ a: P[i], b: P[i + 1], rest: trunk ? 0.01 : rest, target: rest, trunk });
     }
     // vincoli lunghi: impediscono che la chioma si accartocci a terra
     for (let i = 0; i + 4 <= n - 1; i += 2) {
       const rest = Math.hypot(P[i + 4].x - P[i].x, P[i + 4].y - P[i].y);
       this.longBends.push({ a: P[i], b: P[i + 4], rest });
     }
-    for (let i = 0; i < n - 2; i++) {
-      const rest = Math.hypot(P[i + 2].x - P[i].x, P[i + 2].y - P[i].y);
-      this.bends.push({ a: P[i], b: P[i + 2], rest, base: rest, grow: 0 });
+    for (let i = 0; i < P.length - 2; i++) {
+      const body = i + 2 <= n - 1;
+      if (body) {
+        const rest = Math.hypot(P[i + 2].x - P[i].x, P[i + 2].y - P[i].y);
+        this.bends.push({ a: P[i], b: P[i + 2], rest, base: rest, grow: 0 });
+      } else {
+        // a cavallo del tronco: parte fissa + parte che cresce
+        const base = i + 1 <= n - 1 ? this.segments[i].target : 0;
+        const grow = (i + 1 <= n - 1 ? 1 : 2) * segRest;
+        this.bends.push({ a: P[i], b: P[i + 2], rest: base, base, grow });
+      }
     }
 
-    // angoli di riposo di ogni giunto: la "memoria" della forma disegnata
-    this.restTurn = new Float32Array(n);
-    for (let i = 1; i < n - 1; i++) this.restTurn[i] = turnAngle(P[i - 1], P[i], P[i + 1]);
+    // angoli di riposo di ogni giunto: la "memoria" della forma disegnata.
+    // Il tronco nasce dritto, in continuità con la fine della chioma.
+    this.restTurn = new Float32Array(P.length);
+    for (let i = 1; i < P.length - 1; i++) {
+      if (i >= n - 1) { this.restTurn[i] = 0; continue; }
+      this.restTurn[i] = turnAngle(P[i - 1], P[i], P[i + 1]);
+    }
 
-    // forma di riposo per lo shape matching
-    this.rest = new Float32Array(n * 2);
-    for (let i = 0; i < n; i++) { this.rest[i * 2] = P[i].x; this.rest[i * 2 + 1] = P[i].y; }
+    // forma di riposo per lo shape matching (tronco già alla lunghezza finale)
+    this.rest = new Float32Array(P.length * 2);
+    for (let i = 0; i < P.length; i++) {
+      if (i < n) { this.rest[i * 2] = P[i].x; this.rest[i * 2 + 1] = P[i].y; }
+      else {
+        const j = i - (n - 1);
+        this.rest[i * 2] = b.x + dx * segRest * j;
+        this.rest[i * 2 + 1] = b.y + dy * segRest * j;
+      }
+    }
     this.clusters = [];
     const cs = Math.max(4, C.shapeCluster), stride = Math.max(2, Math.floor(cs / 2));
-    for (let s0 = 0; s0 < n - 1; s0 += stride) {
-      const s1 = Math.min(n, s0 + cs);
+    for (let s0 = 0; s0 < P.length - 1; s0 += stride) {
+      const s1 = Math.min(P.length, s0 + cs);
       if (s1 - s0 >= 3) this.clusters.push([s0, s1, C.shapeStiffness]);
-      if (s1 === n) break;
+      if (s1 === P.length) break;
     }
-    this.clusters.push([0, n, C.shapeGlobal]);
-    this.shapeCount = new Float32Array(n);
+    this.clusters.push([0, P.length, C.shapeGlobal]);
+    this.shapeCount = new Float32Array(P.length);
     for (const [s0, s1] of this.clusters) for (let i = s0; i < s1; i++) this.shapeCount[i]++;
 
     // lancio: la velocità del mouse pesa di più verso la fine della linea
@@ -219,7 +282,50 @@ export class Tree {
       p.py = p.y - tvy * w * STEP;
     }
     if (C.hangFromTip) { P[0].pinned = true; P[0].px = P[0].x; P[0].py = P[0].y; }
-    this.trunkT = 1;
+    this.trunkT = 0;
+
+    // per il riavvolgimento
+    this.life = 0;
+    this.W0 = this.halfW * 2;
+    this.star0 = this.starSprite;
+  }
+
+  // ── Riavvolgimento: dalla punta verso il tronco, lungo il tracciato ──
+  _startRetract() {
+    const C = CONFIG, V = this.variant;
+    const s = this._arc();
+    const L = s[this.pts.length - 1];
+    this.retracting = true;
+    this.retractT = 0;
+    this.retractDur = clamp(L / C.retractSpeed, C.retractMin, C.retractMax);
+    // sotto questa lunghezza l'albero torna alle sue proporzioni e si rimpicciolisce
+    this.Rfit = Math.min(L, this.W0 / V.aspect);
+    this.popT = 0;
+  }
+
+  _retractStep() {
+    const C = CONFIG, n = this.pts.length;
+    const s = this._arc();
+    const L = s[n - 1];
+    this.retractT += STEP;
+    const x = Math.min(1, this.retractT / this.retractDur);
+    const f = x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; // ease in-out
+    const cut = f * L, R = L - cut;
+    const W = this.W0 * Math.min(1, R / Math.max(1, this.Rfit));
+    this.halfW = Math.max(0.25, W / 2);
+    this.ornScale = this.W0 > 0 ? W / this.W0 : 1;
+    this._mapSpine(s, cut, L, W, true, this.star0);
+    if (x >= 1) {
+      this.popT += STEP;
+      if (this.popT >= C.starPopTime) this.dead = true;
+    }
+  }
+
+  // scala della stella: "pop" finale
+  get starScale() {
+    if (!this.retracting || !this.popT) return 1;
+    const p = Math.min(1, this.popT / CONFIG.starPopTime);
+    return (1 + 0.6 * Math.sin(p * Math.PI * 0.75)) * (1 - p * p);
   }
 
   // ── Passo di simulazione ───────────────────────────────────
@@ -228,7 +334,11 @@ export class Tree {
       this.alpha -= STEP / CONFIG.fadeTime;
       if (this.alpha <= 0) this.dead = true;
     }
-    if (!this.drawing) this._simulate();
+    if (!this.drawing) {
+      this._simulate();
+      if (!this.retracting && CONFIG.lifeTime > 0 && (this.life += STEP) > CONFIG.lifeTime) this._startRetract();
+      if (this.retracting) this._retractStep();
+    }
     this.computeFrame();
 
     if (this.drawing) {
@@ -237,8 +347,6 @@ export class Tree {
       while (this.ornaments.length < target && guard-- > 0) if (!this._spawnOrnament()) break;
     }
     for (const o of this.ornaments) o.step(this);
-    if (this.drawing) updateLights(this);
-    for (const l of this.lights) l.step(this);
 
     if (!CONFIG.floor && !this.drawing) {
       if (this.pts.every((p) => p.y > bounds.h + 600)) this.dead = true;
@@ -395,7 +503,8 @@ export class Tree {
     const [v0, v1] = C.ornamentVRange;
     const sizeScale = clamp((this.halfW * 2) / 180, 0.75, 1.3);
     for (let attempt = 0; attempt < 25; attempt++) {
-      const v = (v0 + Math.random() * (v1 - v0)) * V.trunkStart;
+      const se = V.starEnd || 0;
+      const v = se + (v0 + Math.random() * (v1 - v0)) * (V.trunkStart - se);
       const u = Math.random();
       if (V.alphaAt(u, v) < 200) continue;
       // leggermente verso l'interno deve esserci ancora chioma (evita i punti volanti)
@@ -405,7 +514,7 @@ export class Tree {
       let ok = true;
       for (const o of this.ornaments) {
         this.sample(o.u, o.v, tmp);
-        if (Math.hypot(tmp.x - p.x, tmp.y - p.y) < (r + o.r) * CONFIG.ornamentGap) { ok = false; break; }
+        if (Math.hypot(tmp.x - p.x, tmp.y - p.y) < (r + o.r) * 1.7) { ok = false; break; }
       }
       if (!ok) continue;
       const len = C.stringLength[0] + Math.random() * (C.stringLength[1] - C.stringLength[0]);

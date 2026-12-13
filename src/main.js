@@ -4,10 +4,10 @@ import { createClayTree, analyzeTreeImage, createOrnamentAtlas, normalFromAlpha 
 import { Tree } from './tree.js';
 
 const canvas = document.getElementById('stage');
+const hint = document.getElementById('hint');
 const toast = document.getElementById('toast');
 const renderer = new Renderer(canvas);
 const batch = new Batch();
-const glowBatch = new Batch();
 
 function resize() {
   bounds.w = window.innerWidth;
@@ -18,7 +18,11 @@ window.addEventListener('resize', resize);
 resize();
 
 // ── Varianti degli alberi ────────────────────────────────────
-function makeVariant(source, normal, trunkStart, lit) {
+function makeVariant(source, normal, trunkStart, lit, starEnd, name) {
+  const info = analyzeTreeImage(source);
+  // starEnd: 'auto' (default) = rilevata dall'immagine, un numero = forzata, 0 = nessuna stella rigida
+  const se = typeof starEnd === 'number' ? starEnd : info.starEnd;
+  console.info(`[alberi] ${name}: trunkStart ${trunkStart}, starEnd ${se.toFixed(3)}${typeof starEnd === 'number' ? '' : ' (auto)'}`);
   return {
     lit,
     tex: renderer.texture(source),
@@ -27,7 +31,8 @@ function makeVariant(source, normal, trunkStart, lit) {
     height: source.height,
     aspect: source.width / source.height,
     trunkStart,
-    ...analyzeTreeImage(source),
+    ...info,
+    starEnd: Math.min(se, trunkStart * 0.5),
   };
 }
 
@@ -47,12 +52,12 @@ if (CONFIG.treeImages.length) {
     // foto/render già illuminati: niente riluce, a meno che non ci sia una normal map
     const lit = item.lit ?? !!item.normal;
     const nrm = item.normal ? await loadImage(item.normal) : lit ? normalFromAlpha(img) : flatNormal();
-    variants.push(makeVariant(img, nrm, item.trunkStart ?? 0.86, lit));
+    variants.push(makeVariant(img, nrm, item.trunkStart ?? 0.86, lit, item.starEnd, item.src));
   }
 } else {
   for (let i = 0; i < CONFIG.proceduralVariants; i++) {
     const t = createClayTree(i + 1);
-    variants.push(makeVariant(t.albedo, t.normal, t.trunkStart, true));
+    variants.push(makeVariant(t.albedo, t.normal, t.trunkStart, true, 0, 'procedurale ' + (i + 1)));
   }
 }
 
@@ -98,6 +103,7 @@ canvas.addEventListener('pointerdown', (e) => {
   history = [{ x: mouse.x, y: mouse.y, t: performance.now() }];
   current = new Tree(pickVariant(), mouse.x, mouse.y);
   trees.push(current);
+  hint.classList.add('hidden');
 });
 
 canvas.addEventListener('pointermove', (e) => {
@@ -188,20 +194,40 @@ function drawTree(t) {
   batch.reset();
   const k = (2 * H) / V.width;
   const { limL, limR } = foldLimits(t);
-  let pl = null;
-  for (let i = 0; i < n; i++) {
-    const p = { x: t.sx[i], y: t.sy[i], v: P[i].v };
-    const w = V.profAt(p.v);
-    const off = w * 2 * H;
-    const oL = Math.min(off, limL[i]), oR = Math.min(off, limR[i]);
-    const nx = t.nx[i], ny = t.ny[i];
-    // stretch locale lungo v: corregge la pendenza della normal map
+  const se = V.starEnd || 0;
+
+  // campioni della spina visibile: si parte esattamente da v = starEnd
+  // (la stella è disegnata a parte, rigida) o da v = 0 (punto di riavvolgimento)
+  const vStart = se;
+  let j0 = 0;
+  while (j0 < n && P[j0].v < vStart) j0++;
+  if (j0 >= n) j0 = n - 1; // resta solo la stella (fine del riavvolgimento)
+  const samples = [];
+  const stretchAt = (i) => {
     const ia = Math.max(0, i - 1), ib = Math.min(n - 1, i + 1);
     const ds = Math.hypot(t.sx[ib] - t.sx[ia], t.sy[ib] - t.sy[ia]);
     const dv = (P[ib].v - P[ia].v) * V.height * k;
-    const st = dv > 1e-4 ? Math.min(6, Math.max(0.25, ds / dv)) : 1;
-    const ax = [nx, ny, ny / st, -nx / st];
-    const cur = [p.x - nx * oL, p.y - ny * oL, 0.5 - w, p.x + nx * oR, p.y + ny * oR, 0.5 + w, p.v, ax];
+    return dv > 1e-4 ? Math.min(6, Math.max(0.25, ds / dv)) : 1;
+  };
+  if (j0 > 0 && P[j0].v > vStart) {
+    const a0 = j0 - 1, f = (vStart - P[a0].v) / (P[j0].v - P[a0].v || 1);
+    const L = (x, y) => x + (y - x) * f;
+    let nx = L(t.nx[a0], t.nx[j0]), ny = L(t.ny[a0], t.ny[j0]);
+    const nl = Math.hypot(nx, ny) || 1;
+    samples.push({ x: L(t.sx[a0], t.sx[j0]), y: L(t.sy[a0], t.sy[j0]), nx: nx / nl, ny: ny / nl, v: vStart,
+      limL: L(limL[a0], limL[j0]), limR: L(limR[a0], limR[j0]), st: stretchAt(j0) });
+  }
+  for (let i = j0; i < n; i++) {
+    samples.push({ x: t.sx[i], y: t.sy[i], nx: t.nx[i], ny: t.ny[i], v: P[i].v, limL: limL[i], limR: limR[i], st: stretchAt(i) });
+  }
+
+  let pl = null;
+  for (const q of samples) {
+    const w = V.profAt(q.v);
+    const off = w * 2 * H;
+    const oL = Math.min(off, q.limL), oR = Math.min(off, q.limR);
+    const ax = [q.nx, q.ny, q.ny / q.st, -q.nx / q.st];
+    const cur = [q.x - q.nx * oL, q.y - q.ny * oL, 0.5 - w, q.x + q.nx * oR, q.y + q.ny * oR, 0.5 + w, q.v, ax];
     if (pl) {
       const A = pl[7], B = cur[7];
       batch.vert(pl[0], pl[1], pl[2], pl[6], 1, 1, 1, a, A[0], A[1], A[2], A[3]);
@@ -213,17 +239,52 @@ function drawTree(t) {
     }
     pl = cur;
   }
+
+  // stella: un quad rigido con le proporzioni dell'immagine, appoggiato all'inizio della chioma
+  // e orientato lungo il primo tratto della linea. Non si stira e non si curva.
+  if (se > 0 && t.starSprite > 0.5 && samples.length) {
+    const A = samples[0];
+    // punto di partenza visibile (v = 0): dà la direzione della stella
+    let sx = A.x, sy = A.y;
+    for (let i = 0; i < n; i++) {
+      if (P[i].v >= 0) {
+        if (i > 0 && P[i - 1].v < 0) {
+          const f = (0 - P[i - 1].v) / (P[i].v - P[i - 1].v || 1);
+          sx = t.sx[i - 1] + (t.sx[i] - t.sx[i - 1]) * f; sy = t.sy[i - 1] + (t.sy[i] - t.sy[i - 1]) * f;
+        } else { sx = t.sx[i]; sy = t.sy[i]; }
+        break;
+      }
+    }
+    let tx = A.x - sx, ty = A.y - sy;
+    let tl = Math.hypot(tx, ty);
+    if (tl < 2) { tx = A.ny; ty = -A.nx; tl = 1; } // troppo vicini: usa la tangente
+    tx /= tl; ty /= tl;
+    const nx = -ty, ny = tx;
+    const len = t.starSprite * t.starScale;
+    const hs = (V.width * (len / (se * V.height))) / 2;
+    // con il "pop" finale la stella cresce attorno al suo centro
+    const grow = (len - t.starSprite) * 0.5;
+    const bx = A.x + tx * grow, by = A.y + ty * grow;
+    const topx = bx - tx * len, topy = by - ty * len;
+    batch.quad(
+      topx - nx * hs, topy - ny * hs, topx + nx * hs, topy + ny * hs,
+      bx - nx * hs, by - ny * hs, bx + nx * hs, by + ny * hs,
+      [0, 0, 1, se], 1, 1, 1, a, [nx, ny, tx, ty],
+    );
+  }
   renderer.draw(V.tex, V.ntex, batch, { lit: V.lit });
 
-  batch.reset();
-  glowBatch.reset();
-  drawLights(t, a);
+  drawOrnaments(t);
+}
 
+function drawOrnaments(t) {
+  const a = t.alpha;
+  batch.reset();
   // palline appese a un filo, con cappuccio
   const [sr, sg, sb] = CONFIG.stringColor;
   for (const o of t.ornaments) {
     const anc = t.sample(o.u, o.v, anchorTmp);
-    const r = o.r * o.scale;
+    const r = o.r * o.scale * t.ornScale;
     if (r < 0.3) continue;
     let dx = anc.x - o.x, dy = anc.y - o.y;
     const d = Math.hypot(dx, dy) || 1;
@@ -241,47 +302,6 @@ function drawTree(t) {
   }
   if (debug) drawDebug(t);
   renderer.draw(atlasTex, atlasNrm, batch, { lit: true, spec: CONFIG.ornamentSpec });
-  renderer.draw(atlasTex, atlasNrm, glowBatch, { lit: false });
-}
-
-// lucine: filo scuro (illuminato) + lampadine con alone additivo,
-// distribuite a passo fisso lungo il filo
-function drawLights(t, a) {
-  const C = CONFIG;
-  const [wr, wg, wb] = C.lightsWireColor;
-  const time = performance.now() / 1000;
-  const cols = C.lightsColors;
-  for (const s of t.lights) {
-    const P = s.p, n = P.length, al = a * s.grow;
-    for (let i = 1; i < n; i++) batch.line(P[i - 1].x, P[i - 1].y, P[i].x, P[i].y, C.lightsWireWidth, atlas.tube, wr, wg, wb, al);
-    // lampadine a distanza fissa lungo il filo
-    let next = C.lightsSpacing * 0.5, acc = 0, j = 0;
-    for (let i = 1; i < n; i++) {
-      const ax = P[i - 1].x, ay = P[i - 1].y;
-      const seg = Math.hypot(P[i].x - ax, P[i].y - ay);
-      while (seg > 0 && next <= acc + seg) {
-        const f = (next - acc) / seg;
-        const x = ax + (P[i].x - ax) * f, y = ay + (P[i].y - ay) * f;
-        // colore che cambia: passa rapidamente da un colore della lista al successivo
-        const k = j % 64;
-        const ct = time * C.lightsColorRate * s.rate[k] + s.color[k];
-        const ci = Math.floor(ct), cf = ct - ci;
-        const ca = cols[ci % cols.length], cb = cols[(ci + 1) % cols.length];
-        const m = Math.min(1, Math.max(0, (cf - 0.75) / 0.25)); // tiene il colore, poi sfuma veloce
-        const r = ca[0] + (cb[0] - ca[0]) * m, g = ca[1] + (cb[1] - ca[1]) * m, b = ca[2] + (cb[2] - ca[2]) * m;
-        // lampo morbido: per lo più acceso, a tratti si abbassa (ognuna col suo ritmo)
-        const wave = 0.5 + 0.5 * Math.sin(time * s.speed[j % 64] + s.phase[j % 64]);
-        const tw = 1 - C.lightsTwinkle * (1 - wave * wave);
-        glowBatch.glow(x, y, C.lightsGlow, atlas.glow, r, g, b, al * C.lightsGlowStrength * tw, true);
-        glowBatch.glow(x, y, C.lightsBulb * 2, atlas.glow, r, g, b, al * tw, true);
-        glowBatch.glow(x, y, C.lightsBulb, atlas.glow, r * (0.45 + 0.55 * tw), g * (0.45 + 0.55 * tw), b * (0.45 + 0.55 * tw), al);
-        glowBatch.glow(x, y, C.lightsBulb * 0.7, atlas.glow, 1, 1, 1, al * tw * tw, true);
-        next += C.lightsSpacing;
-        j++;
-      }
-      acc += seg;
-    }
-  }
 }
 
 function drawDebug(t) {

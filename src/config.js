@@ -6,13 +6,13 @@ export const CONFIG = {
   // ── Disegno ────────────────────────────────────────────────
   spacing: 9,            // distanza (px) tra i punti della spina dorsale
   smoothing: 0.35,       // "lazy brush" 0..0.9: più alto = linea più morbida ma più lag
-  maxPoints: Infinity,   // punti massimi per albero (Infinity = nessun limite di lunghezza)
+  maxPoints: 600,        // punti massimi per albero
 
   // ── Dimensioni albero ─────────────────────────────────────
   // La larghezza cresce con la lunghezza della linea (proporzioni originali)
   // finché resta tra min e max. Oltre il max, il centro si allunga (rimappatura).
-  minWidth: 50,
-  maxWidth: 300,
+  minWidth: 40,
+  maxWidth: 220,
 
   // ── Rimappatura continua (opzione A) ──────────────────────
   // Valori in frazione della parte "chioma" (0 = punta, 1 = inizio tronco).
@@ -47,42 +47,25 @@ export const CONFIG = {
   hangFromTip: false,    // true = l'albero resta appeso alla punta (tasto G)
 
   // ── Palline ───────────────────────────────────────────────
-  ornamentEvery: 55,             // una pallina ogni N px di linea
-  ornamentMax: Infinity,         // nessun limite: le palline seguono la lunghezza
-  ornamentGap: 1.6,              // distanza minima tra palline (in somme di raggi)
+  ornamentEvery: 60,             // una pallina ogni N px di linea
+  ornamentMax: 40,
   ornamentRadius: [7, 12],
   stringLength: [6, 20],
   ornamentDamping: 0.994,
   ornamentVRange: [0.14, 0.97],  // dove possono nascere (frazione della chioma)
-  ornamentColors: ['#b3121c', '#c8202a', '#9e0f18'],  // rosse (tre tonalità)
+  ornamentColors: ['#b3121c', '#d8a640', '#8c0d16', '#e9cf8c', '#c8202a', '#b8862b'],
   ornamentSpec: [70, 0.9],          // riflesso: esponente (nitidezza), intensità
-  stringColor: [0.86, 0.88, 0.92],  // filo argentato
+  stringColor: [0.95, 0.8, 0.45],
   stringWidth: 1.2,
   capSize: 0.3,                     // cappuccio dorato (0 = nessuno)
   capColor: [0.85, 0.68, 0.32],
 
-  // ── Lucine ────────────────────────────────────────────────
-  lightsEvery: 70,       // un filo ogni N px di linea
-  lightsMax: Infinity,   // nessun limite: i fili seguono la lunghezza
-  lightsVRange: [0.16, 0.88], // dove stanno (frazione della chioma): dopo la stella, prima del tronco
-  lightsDrop: 0.9,       // quanto scende il filo da un bordo all'altro (× mezza larghezza)
-  lightsEdge: 0.85,      // ancoraggio sul bordo (frazione della mezza larghezza)
-  lightsSlack: 1.04,     // lunghezza del filo rispetto alla corda: più alto = pende di più
-  lightsCling: 0.06,     // quanto il filo resta aderente alla chioma (0 = pende libero)
-  lightsSlide: 8,        // velocità con cui i fili si ridistribuiscono mentre disegni
-  lightsIterations: 10,
-  lightsGravity: 0.7,
-  lightsDamping: 0.985,
-  lightsSpacing: 32,     // px tra una lampadina e l'altra
-  lightsBulb: 7,         // raggio della lampadina
-  lightsGlow: 30,        // raggio dell'alone
-  lightsGlowStrength: 1,
-  lightsTwinkle: 0.75,   // 0 = luce fissa, 1 = si spengono quasi del tutto tra un lampo e l'altro
-  lightsColors: [[1, 0.2, 0.2], [1, 0.75, 0.15], [0.3, 1, 0.35], [0.25, 0.6, 1], [0.8, 0.3, 1], [1, 0.35, 0.75]],
-  lightsColorRate: 2.5,  // cambi di colore al secondo per lampadina (0 = colore fisso)
-  lightsTwinkleSpeed: [3, 9], // velocità dello sfarfallio (min, max)
-  lightsWireColor: [0.12, 0.16, 0.12],
-  lightsWireWidth: 1.1,
+  // ── Vita e riavvolgimento ─────────────────────────────────
+  lifeTime: 10,          // secondi dopo il rilascio prima di riavvolgersi (0 = mai)
+  retractSpeed: 1100,    // px/s del riavvolgimento lungo il tracciato
+  retractMin: 0.6,       // durata minima / massima (s)
+  retractMax: 2.2,
+  starPopTime: 0.35,     // "pop" finale della stella
 
   // ── Gestione scena ────────────────────────────────────────
   maxTrees: 20,          // oltre questo numero i più vecchi svaniscono
@@ -91,6 +74,9 @@ export const CONFIG = {
 
   // ── Immagini degli alberi ─────────────────────────────────
   // Lascia vuoto per usare gli alberi generati in codice.
+  // starEnd (facoltativo): fin dove arriva la stella in cima, come frazione dell'altezza.
+  //   La stella resta rigida (mai stirata). Di default viene rilevata in automatico:
+  //   il valore trovato è scritto nella console del browser. 0 = nessuna stella rigida.
   // Per usare le vostre illustrazioni vedi README.md, es.:
   // treeImages: [
   //   { src: 'assets/trees/albero-01.png', trunkStart: 0.86 },
